@@ -18,7 +18,9 @@ impl SignalGraph {
     /// together so Hold cannot see the new PreviousPacket with the old pulse,
     /// and clock cleanup cannot overwrite the previous row's captured values.
     pub fn on_after_candle(&mut self) -> Vec<SignalNotification> {
-        self.finish_packet(true)
+        let mut notifications = Vec::new();
+        self.finish_packet(true, &mut notifications);
+        notifications
     }
 
     /// A single historical series cannot supply tick callbacks, other
@@ -31,6 +33,7 @@ impl SignalGraph {
         for signal in &self.signals {
             if !signal.book_update_subscriptions().is_empty()
                 || !signal.trade_update_subscriptions().is_empty()
+                || !signal.market_data_update_subscriptions().is_empty()
                 || !signal.own_resting_order_subscriptions().is_empty()
                 || signal
                     .candle_instrument()

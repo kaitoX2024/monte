@@ -109,15 +109,25 @@ pub(crate) fn scale_update(update: &mut MarketDataUpdate, multiplier: f64) {
                 *fee_quote *= multiplier;
             }
         }
-        MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(update))
-        | MarketDataUpdatePayload::AccountTrade(AccountTradeUpdate::TradeUpdate(update)) => {
-            update.size *= multiplier
-        }
         MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::AftermathPerps(update)) => {
             update.trade_update.size *= multiplier;
             update.filled_size *= multiplier;
             update.notional *= multiplier;
             update.maker_fee_quote *= multiplier;
+        }
+        MarketDataUpdatePayload::PublicTrade(
+            trade @ (PublicTradeUpdate::TradeUpdate(_)
+            | PublicTradeUpdate::Binance(_)
+            | PublicTradeUpdate::Bybit(_)
+            | PublicTradeUpdate::Okx(_)
+            | PublicTradeUpdate::Coinbase(_)
+            | PublicTradeUpdate::Hyperliquid(_)
+            | PublicTradeUpdate::Lighter(_)),
+        ) => {
+            trade.trade_update_mut().size *= multiplier;
+        }
+        MarketDataUpdatePayload::AccountTrade(AccountTradeUpdate::TradeUpdate(update)) => {
+            update.size *= multiplier
         }
         MarketDataUpdatePayload::OrderLifecycle(update) => match *update {},
     }

@@ -53,6 +53,11 @@
 - Try to avoid creating long Python or Rust files (>1000 LOC). If a file grows
   this large, consider whether it should be broken up into smaller modules that
   are logically organized.
+- Do not split an existing oversized production file inside a feature PR (especially
+  shared dispatch hubs) just to stay under the 1,000-LOC guideline. Do structural
+  splits in their own standalone refactor PR so concurrent feature PRs do not
+  collide on moved code; apply the guideline when designing new modules or during
+  dedicated refactors.
 - This applies to production code. Test files are expected to be much longer,
   and length alone is not a reason to split one: a long test file is usually
   just thorough coverage plus the fakes it drives, which is what we want. Split

@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 
 pub mod aftermath_perps;
 mod actor_config;
-mod clmm_validation;
+mod atlas;
 mod component_config;
-mod extended;
 mod iteration_validation;
 mod price_collar;
 mod trading_hours;
 mod validation;
+mod venues;
 
 pub use aftermath_perps::{
     AftermathBuilderCodeConfig, AftermathCapabilityRole, AftermathFeedMode, AftermathIocOrderType,
@@ -21,12 +21,13 @@ pub use aftermath_perps::{
 pub use actor_config::{
     ActorConfig, ActorFields, AggressorConfig, IterationConfig, PriceChangeMode, QuoterConfig,
 };
+pub use atlas::AtlasVenueConfig;
 pub use component_config::{
     FeedConfig, GlobalPositionProjectorConfig, LookaheadConfig, PnlMonitorParams, SamplerConfig,
     SignalConfig,
 };
-pub use extended::{DEFAULT_EXTENDED_API_KEY_ENV, ExtendedNetworkConfig, ExtendedVenueConfig};
 pub use trading_hours::{TradingHours, TradingHoursError, TradingHoursStatus};
+pub use venues::*;
 
 use price_collar::validate_max_order_price_deviation_bps;
 pub use validation::{ConfigError, ValidationError, ValidationRegistry};
@@ -203,6 +204,8 @@ pub use key_use::KeyUse;
 #[derive(Clone, Debug, PartialEq)]
 pub enum VenueConfig {
     AftermathPerps(AftermathPerpsVenueConfig),
+    /// An ATLAS perp, traded with an instruction key bound to the account.
+    Atlas(AtlasVenueConfig),
     /// Kuru's second-generation spot protocol. Besides the market, it takes
     /// `order_entry` (`relay`, the default, or `direct`) and `account_id`, the
     /// AccountCore account to trade: required for `relay`; for `direct` it
@@ -219,7 +222,9 @@ pub enum VenueConfig {
     Perpl(PerplVenueConfig),
     Binance(BinanceVenueConfig),
     Bybit(BybitVenueConfig),
+    Qfex(QfexVenueConfig),
     Travix(TravixVenueConfig),
+    Polymarket(PolymarketVenueConfig),
     Univ3(Univ3VenueConfig),
     Univ4(Univ4VenueConfig),
 }
@@ -243,6 +248,7 @@ impl<'de> Deserialize<'de> for VenueConfig {
         let body = Value::Object(object.clone());
         match venue_type {
             "AftermathPerps" => serde_json::from_value(body).map(Self::AftermathPerps),
+            "Atlas" => serde_json::from_value(body).map(Self::Atlas),
             "Kuru2" => serde_json::from_value(body).map(Self::Kuru2),
             "Crystal" => serde_json::from_value(body).map(Self::Crystal),
             "Extended" => serde_json::from_value(body).map(Self::Extended),
@@ -255,7 +261,9 @@ impl<'de> Deserialize<'de> for VenueConfig {
             "Perpl" => serde_json::from_value(body).map(Self::Perpl),
             "Binance" => serde_json::from_value(body).map(Self::Binance),
             "Bybit" => serde_json::from_value(body).map(Self::Bybit),
+            "Qfex" => serde_json::from_value(body).map(Self::Qfex),
             "Travix" => serde_json::from_value(body).map(Self::Travix),
+            "Polymarket" => serde_json::from_value(body).map(Self::Polymarket),
             "Univ3" => serde_json::from_value(body).map(Self::Univ3),
             "Univ4" => serde_json::from_value(body).map(Self::Univ4),
             other => return Err(de::Error::custom(format!("unknown venue type {other}"))),
@@ -305,6 +313,7 @@ impl VenueConfig {
     pub fn venue_type(&self) -> &'static str {
         match self {
             Self::AftermathPerps(_) => "AftermathPerps",
+            Self::Atlas(_) => "Atlas",
             Self::Kuru2(_) => "Kuru2",
             Self::Crystal(_) => "Crystal",
             Self::Extended(_) => "Extended",
@@ -317,7 +326,9 @@ impl VenueConfig {
             Self::Perpl(_) => "Perpl",
             Self::Binance(_) => "Binance",
             Self::Bybit(_) => "Bybit",
+            Self::Qfex(_) => "Qfex",
             Self::Travix(_) => "Travix",
+            Self::Polymarket(_) => "Polymarket",
             Self::Univ3(_) => "Univ3",
             Self::Univ4(_) => "Univ4",
         }
@@ -326,6 +337,7 @@ impl VenueConfig {
     pub fn instrument(&self) -> Option<&InstrumentId> {
         match self {
             Self::AftermathPerps(config) => config.instrument.as_ref(),
+            Self::Atlas(config) => config.instrument.as_ref(),
             Self::Kuru2(config) => config.instrument.as_ref(),
             Self::Crystal(config) => config.instrument.as_ref(),
             Self::Extended(config) => config.instrument.as_ref(),
@@ -338,7 +350,9 @@ impl VenueConfig {
             Self::Perpl(config) => config.instrument.as_ref(),
             Self::Binance(config) => config.instrument.as_ref(),
             Self::Bybit(config) => config.instrument.as_ref(),
+            Self::Qfex(config) => config.instrument.as_ref(),
             Self::Travix(config) => config.instrument.as_ref(),
+            Self::Polymarket(config) => config.instrument.as_ref(),
             Self::Univ3(config) => config.instrument.as_ref(),
             Self::Univ4(config) => config.instrument.as_ref(),
         }
@@ -359,14 +373,17 @@ impl VenueConfig {
                 venue.target_base_quantity
             }
             Self::Coinbase(venue) => venue.target_base_quantity,
+            Self::Polymarket(venue) => venue.target_base_quantity,
             Self::Univ3(venue) => venue.target_base_quantity,
             Self::Univ4(venue) => venue.target_base_quantity,
             Self::AftermathPerps(_)
+            | Self::Atlas(_)
             | Self::Bybit(_)
             | Self::HelloTrade(_)
             | Self::Hyperliquid(_)
             | Self::Lighter(_)
             | Self::Perpl(_)
+            | Self::Qfex(_)
             | Self::Travix(_) => None,
         }
     }
@@ -381,11 +398,13 @@ impl VenueConfig {
     }
 
     /// Whether the venue signs with `private_key_env` (`STRATEGY_PRIVATE_KEY`):
-    /// a Perpl venue whose orders are forwarded, or an OKX, Binance, or Bybit
-    /// venue (which sign with API keys and secrets), holds none.
+    /// a Perpl venue whose orders are forwarded, or an OKX, Binance, Bybit, or
+    /// QFEX venue (which sign with API keys and secrets), holds none.
     pub fn signs_with_key(&self) -> bool {
-        !matches!(self, Self::Okx(_) | Self::Binance(_) | Self::Bybit(_))
-            && !matches!(self, Self::Perpl(config) if config.forwarded())
+        !matches!(
+            self,
+            Self::Okx(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_)
+        ) && !matches!(self, Self::Perpl(config) if config.forwarded())
     }
 
     /// How the venue uses its signing key; see [`KeyUse`].
@@ -399,6 +418,7 @@ impl VenueConfig {
                 KeyUse::AccountNonce
             }
             Self::AftermathPerps(_)
+            | Self::Atlas(_)
             | Self::Extended(_)
             | Self::HelloTrade(_)
             | Self::Hyperliquid(_)
@@ -408,6 +428,8 @@ impl VenueConfig {
             | Self::Binance(_)
             | Self::Bybit(_)
             | Self::Coinbase(_)
+            | Self::Polymarket(_)
+            | Self::Qfex(_)
             | Self::Travix(_) => KeyUse::Unshared,
         }
     }
@@ -416,6 +438,7 @@ impl VenueConfig {
     pub fn configured_private_key_env(&self) -> Option<&str> {
         match self {
             Self::AftermathPerps(config) => config.private_key_env.as_deref(),
+            Self::Atlas(config) => config.private_key_env.as_deref(),
             Self::Kuru2(config) => config.private_key_env.as_deref(),
             Self::Crystal(config) => config.private_key_env.as_deref(),
             Self::Extended(config) => config.private_key_env.as_deref(),
@@ -423,10 +446,11 @@ impl VenueConfig {
             Self::Hyperliquid(config) => config.private_key_env.as_deref(),
             Self::Kraken(config) => config.private_key_env.as_deref(),
             Self::Lighter(config) => config.private_key_env.as_deref(),
-            Self::Okx(_) | Self::Binance(_) | Self::Bybit(_) => None,
+            Self::Okx(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_) => None,
             Self::Coinbase(config) => config.private_key_env.as_deref(),
             Self::Perpl(config) => config.private_key_env.as_deref(),
             Self::Travix(config) => config.private_key_env.as_deref(),
+            Self::Polymarket(config) => config.private_key_env.as_deref(),
             Self::Univ3(config) => config.private_key_env.as_deref(),
             Self::Univ4(config) => config.private_key_env.as_deref(),
         }
@@ -435,6 +459,7 @@ impl VenueConfig {
     pub fn tick_size(&self) -> Option<f64> {
         match self {
             Self::AftermathPerps(config) => config.tick_size,
+            Self::Atlas(config) => config.tick_size,
             Self::Kuru2(config) => config.tick_size,
             Self::Crystal(config) => config.tick_size,
             Self::Extended(config) => config.tick_size,
@@ -447,7 +472,9 @@ impl VenueConfig {
             Self::Perpl(config) => config.tick_size,
             Self::Binance(config) => config.tick_size,
             Self::Bybit(config) => config.tick_size,
+            Self::Qfex(config) => config.tick_size,
             Self::Travix(config) => config.tick_size,
+            Self::Polymarket(config) => config.tick_size,
             Self::Univ3(config) => config.tick_size,
             Self::Univ4(config) => config.tick_size,
         }
@@ -456,6 +483,13 @@ impl VenueConfig {
     pub fn as_kuru2(&self) -> Option<&KuruVenueConfig> {
         match self {
             Self::Kuru2(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn as_atlas(&self) -> Option<&AtlasVenueConfig> {
+        match self {
+            Self::Atlas(config) => Some(config),
             _ => None,
         }
     }
@@ -470,6 +504,13 @@ impl VenueConfig {
     pub fn as_extended(&self) -> Option<&ExtendedVenueConfig> {
         match self {
             Self::Extended(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn as_polymarket(&self) -> Option<&PolymarketVenueConfig> {
+        match self {
+            Self::Polymarket(config) => Some(config),
             _ => None,
         }
     }
@@ -537,6 +578,13 @@ impl VenueConfig {
         }
     }
 
+    pub fn as_qfex(&self) -> Option<&QfexVenueConfig> {
+        match self {
+            Self::Qfex(config) => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn as_travix(&self) -> Option<&TravixVenueConfig> {
         match self {
             Self::Travix(config) => Some(config),
@@ -556,757 +604,6 @@ impl VenueConfig {
             Self::Univ4(config) => Some(config),
             _ => None,
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Univ3VenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    #[serde(default)]
-    pub pool_address: Option<String>,
-    /// Deployed owner-only `MonteClmmExecutor` contract holding trading funds.
-    #[serde(default)]
-    pub executor_address: Option<String>,
-    /// Width of each GTC limit range order in multiples of the pool's
-    /// `tick_spacing` (defaults to `1`).
-    #[serde(default)]
-    pub range_tick_spacings: Option<u32>,
-    #[serde(default)]
-    pub pending_timeout_secs: Option<u64>,
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Univ4VenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// Defaults to Monad's Uniswap v4 `PoolManager`.
-    #[serde(default)]
-    pub pool_manager_address: Option<String>,
-    #[serde(default)]
-    pub currency0: Option<String>,
-    #[serde(default)]
-    pub currency1: Option<String>,
-    #[serde(default)]
-    pub fee: Option<u32>,
-    #[serde(default)]
-    pub tick_spacing: Option<i32>,
-    /// Defaults to the zero address (pools with hooks are refused).
-    #[serde(default)]
-    pub hooks: Option<String>,
-    /// Deployed owner-only `MonteClmmExecutor` contract holding trading funds.
-    #[serde(default)]
-    pub executor_address: Option<String>,
-    /// Width of each GTC limit range order in multiples of the pool's
-    /// `tick_spacing` (defaults to `1`).
-    #[serde(default)]
-    pub range_tick_spacings: Option<u32>,
-    #[serde(default)]
-    pub pending_timeout_secs: Option<u64>,
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct KuruVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    #[serde(default)]
-    pub market_address: Option<String>,
-    #[serde(default)]
-    pub symbol: Option<String>,
-    /// See [`CrystalVenueConfig::target_base_quantity`].
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// The environment variable holding this venue's signing key; defaults
-    /// to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key only
-    /// where their nonces cannot collide (see [`KeyUse::can_share`]).
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-/// A Crystal market traded through Crystal's router. Market parameters (scale
-/// factor, tick, minimum size, token decimals) are read from chain at startup,
-/// so only what the chain cannot say is configured here.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CrystalVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; must be a multiple of the chain tick.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    #[serde(default)]
-    pub market_address: Option<String>,
-    /// Defaults to Crystal's mainnet router.
-    #[serde(default)]
-    pub router_address: Option<String>,
-    /// Settle from Crystal deposited balances (true) or the wallet through a
-    /// router approval (false). Required: the two need different funding.
-    #[serde(default)]
-    pub deposited_balances: Option<bool>,
-    /// How long a sent transaction may go unconfirmed before the venue stops.
-    #[serde(default)]
-    pub pending_timeout_secs: Option<u64>,
-    /// How long graceful shutdown waits for cancels to confirm.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The base balance the account holds when flat. A live run starts at the
-    /// account's base balance minus this, so a restart keeps the inventory
-    /// the last run left, and quote deposits or price moves do not move it.
-    /// Required to trade live: a spot account's balances are not a position
-    /// without it.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// The environment variable holding this venue's signing key; defaults
-    /// to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key only
-    /// where their nonces cannot collide (see [`KeyUse::can_share`]).
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-/// A HelloTrade perpetual, traded over HelloTrade's websocket with orders the
-/// strategy key signs. Instrument units (ID, precisions, minimum size) are read
-/// from HelloTrade at startup, so only what it cannot say is configured here.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HelloTradeVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; must land on the venue's price grid.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// HelloTrade's symbol for the instrument, e.g. `BTC`.
-    #[serde(default)]
-    pub native_id: Option<String>,
-    /// Cross-margin leverage, a whole number such as 5 for 5x. Startup sets it
-    /// on the account, so the margin each order reserves does not depend on
-    /// whatever the account was left at. Required.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Defaults to mainnet (production); testnet is HelloTrade's staging.
-    #[serde(default)]
-    pub network: Option<HelloTradeNetworkConfig>,
-    /// Fees in bps of notional (2 is 0.02%). Fills do not report their fee,
-    /// so each one is charged these; a side left out takes the instrument's
-    /// default (`monte_venues::fees::default_fee_bps`), HelloTrade's tier
-    /// 0, which every fill pays at execution.
-    #[serde(default)]
-    pub maker_fee_bps: Option<f64>,
-    #[serde(default)]
-    pub taker_fee_bps: Option<f64>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The environment variable holding this venue's signing key; defaults
-    /// to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key only
-    /// where their nonces cannot collide (see [`KeyUse::can_share`]).
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-/// A Hyperliquid perp on the main dex, traded over Hyperliquid's websocket
-/// with actions the strategy key signs. The asset index and size decimals are
-/// read from Hyperliquid at startup, so only what it cannot say is configured
-/// here.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HyperliquidVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; startup checks that its multiples
-    /// near the market fit Hyperliquid's price grid.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// The perp's coin, e.g. `BTC`.
-    #[serde(default)]
-    pub native_id: Option<String>,
-    /// Cross-margin leverage, a whole number such as 5 for 5x. Startup sets it
-    /// on the account. Required.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Defaults to mainnet (production).
-    #[serde(default)]
-    pub network: Option<HyperliquidNetworkConfig>,
-    /// The account traded when `STRATEGY_PRIVATE_KEY` is an API wallet the
-    /// account approved; unset when the key is the account's own.
-    #[serde(default)]
-    pub account_address: Option<String>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The environment variable holding this venue's signing key; defaults
-    /// to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key only
-    /// where their nonces cannot collide (see [`KeyUse::can_share`]).
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HyperliquidNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-/// The environment variable holding a Kraken venue's public API key when
-/// `api_key_env` is unset.
-pub const DEFAULT_KRAKEN_API_KEY_ENV: &str = "KRAKEN_API_KEY";
-
-/// A Kraken spot pair, traded over Kraken's authenticated WebSocket v2 with
-/// REST v0 HMAC-SHA512 authentication. Pair precisions, tick size, and
-/// minimums (`ordermin`, `costmin`) are read from `AssetPairs` at startup.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KrakenVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; startup checks that it is a whole
-    /// multiple of the pair's `tick_size` from `AssetPairs`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// Kraken's websocket v2 pair, e.g. `BTC/USD` or `USDC/USD`. Required.
-    #[serde(default)]
-    pub native_id: Option<String>,
-    /// The base balance the account holds when flat. Required to trade live:
-    /// startup sets the starting position to base balance minus this.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The environment variable holding this venue's Kraken public API key;
-    /// defaults to `KRAKEN_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// The environment variable holding this venue's base64 Kraken API secret;
-    /// defaults to `STRATEGY_PRIVATE_KEY`.
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-impl KrakenVenueConfig {
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_KRAKEN_API_KEY_ENV)
-    }
-}
-
-/// A Lighter perp, traded with transactions an API key signs, sent over
-/// Lighter's REST API. The market's units and minimums are read from Lighter
-/// at startup, so only what it cannot say is configured here. The key is the
-/// API private key (40 bytes of hex), from `private_key_env`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LighterVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to: a whole number of the market's.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// The market's index, e.g. 91 for the MON perp. Required.
-    #[serde(default)]
-    pub market_index: Option<i64>,
-    /// The account traded (`accountsByL1Address` lists them). Required.
-    #[serde(default)]
-    pub account_index: Option<i64>,
-    /// The API key's index on the account, 4 to 254 (0 to 3 are Lighter's
-    /// apps'). Required.
-    #[serde(default)]
-    pub api_key_index: Option<u64>,
-    /// Defaults to mainnet (production).
-    #[serde(default)]
-    pub network: Option<LighterNetworkConfig>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The environment variable holding this venue's API private key;
-    /// defaults to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key
-    /// only where their nonces cannot collide (see [`KeyUse::can_share`]).
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LighterNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-mod travix;
-pub use travix::{TravixNetworkConfig, TravixVenueConfig};
-
-/// Default environment variables holding an OKX venue's API credentials.
-pub const DEFAULT_OKX_API_KEY_ENV: &str = "OKX_API_KEY";
-pub const DEFAULT_OKX_API_SECRET_ENV: &str = "OKX_API_SECRET";
-pub const DEFAULT_OKX_API_PASSPHRASE_ENV: &str = "OKX_API_PASSPHRASE";
-
-/// An OKX spot pair or perpetual swap, traded over OKX's v5 private WebSocket
-/// with HMAC-SHA256 API credentials.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OkxVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; startup checks it is a whole
-    /// multiple of OKX's `tickSz`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// OKX instrument ID, e.g. `BTC-USDT` (spot) or `BTC-USDT-SWAP` (perp).
-    #[serde(default)]
-    pub native_id: Option<String>,
-    /// Cross-margin leverage for perpetual swaps (whole number >= 1).
-    /// Required for swaps; refused on spot.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Base balance held when flat, for spot pairs. Required at live startup
-    /// for spot; refused on swaps.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// Defaults to mainnet (production); `testnet` connects to OKX Demo
-    /// Trading (`wspap.okx.com` + `x-simulated-trading: 1`).
-    #[serde(default)]
-    pub network: Option<OkxNetworkConfig>,
-    /// Environment variable holding the OKX API key; defaults to `OKX_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// Environment variable holding the OKX API secret; defaults to `OKX_API_SECRET`.
-    #[serde(default)]
-    pub api_secret_env: Option<String>,
-    /// Environment variable holding the OKX API passphrase; defaults to
-    /// `OKX_API_PASSPHRASE`.
-    #[serde(default)]
-    pub api_passphrase_env: Option<String>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OkxNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-impl OkxVenueConfig {
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_OKX_API_KEY_ENV)
-    }
-
-    pub fn api_secret_env(&self) -> &str {
-        self.api_secret_env
-            .as_deref()
-            .unwrap_or(DEFAULT_OKX_API_SECRET_ENV)
-    }
-
-    pub fn api_passphrase_env(&self) -> &str {
-        self.api_passphrase_env
-            .as_deref()
-            .unwrap_or(DEFAULT_OKX_API_PASSPHRASE_ENV)
-    }
-
-    /// Whether this config trades an OKX perpetual swap (`-SWAP` / `P` suffix).
-    pub fn is_perp(&self) -> bool {
-        if let Some(native_id) = self.native_id.as_deref() {
-            return native_id.ends_with("-SWAP");
-        }
-        self.instrument
-            .as_ref()
-            .and_then(|id| id.as_str().split_once('.'))
-            .is_some_and(|(_, sym)| monte_core::is_perp_symbol(sym))
-    }
-}
-
-/// The default environment variable holding a Coinbase CDP API key name.
-pub const DEFAULT_COINBASE_API_KEY_NAME_ENV: &str = "COINBASE_API_KEY_NAME";
-
-/// A Coinbase Advanced Trade spot product, traded over REST with fills and
-/// order updates on the authenticated `user` WebSocket channel. Product grids
-/// and minimum sizes are read from Coinbase at startup.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoinbaseVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; must be a multiple of the product's
-    /// `quote_increment`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// Coinbase native product ID, e.g. `MON-USD` or `BTC-USD`. Required.
-    #[serde(default)]
-    pub product_id: Option<String>,
-    /// The base balance the account holds when flat (required to trade live).
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// Environment variable holding the CDP API key name; defaults to
-    /// `COINBASE_API_KEY_NAME`.
-    #[serde(default)]
-    pub api_key_name_env: Option<String>,
-    /// Environment variable holding the CDP API private key (Ed25519 or ECDSA
-    /// P-256); defaults to `STRATEGY_PRIVATE_KEY`.
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-}
-
-impl CoinbaseVenueConfig {
-    pub fn api_key_name_env(&self) -> &str {
-        self.api_key_name_env
-            .as_deref()
-            .unwrap_or(DEFAULT_COINBASE_API_KEY_NAME_ENV)
-    }
-}
-
-/// A Perpl perpetual, traded through the exchange contract. The market ID and
-/// units come from the market list and the chain, so only what neither can
-/// say is configured here.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PerplVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; must land on the market's price grid.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// The leverage every order is placed at, e.g. 5 for 5x; it sets the
-    /// collateral each order locks. Required: the exchange reads zero as its
-    /// maximum.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Defaults to Perpl's mainnet exchange.
-    #[serde(default)]
-    pub exchange_address: Option<String>,
-    /// How long a sent transaction may go unconfirmed before the venue stops.
-    #[serde(default)]
-    pub pending_timeout_secs: Option<u64>,
-    /// How long graceful shutdown waits for cancels to confirm.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// The environment variable holding this venue's signing key; defaults
-    /// to `STRATEGY_PRIVATE_KEY`. Venues of one strategy share a key only
-    /// where their nonces cannot collide (see [`KeyUse::can_share`]). Not
-    /// used with `order_entry` `forwarded`.
-    #[serde(default)]
-    pub private_key_env: Option<String>,
-    /// How orders reach the exchange: `direct` (the default) sends each as
-    /// this wallet's own transaction, paying gas; `forwarded` sends them to
-    /// Perpl's trading API, whose forwarder submits them and pays the gas.
-    #[serde(default)]
-    pub order_entry: Option<PerplOrderEntry>,
-    /// `forwarded` only, and required there: the wallet that owns the
-    /// account. Startup checks that the API key was enrolled for it.
-    #[serde(default)]
-    pub account_address: Option<String>,
-    /// `forwarded` only: the environment variable holding the API key's
-    /// token (`X-API-Key`); defaults to `PERPL_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// `forwarded` only: the environment variable holding the API key's
-    /// Ed25519 secret, hex; defaults to `PERPL_API_SECRET`.
-    #[serde(default)]
-    pub api_secret_env: Option<String>,
-    /// `forwarded` only: which deployment of Perpl's API; defaults to
-    /// mainnet.
-    #[serde(default)]
-    pub network: Option<PerplNetworkConfig>,
-}
-
-/// How a Perpl venue's orders reach the exchange.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PerplOrderEntry {
-    /// This wallet's own transactions.
-    #[default]
-    Direct,
-    /// Perpl's order forwarding: the exchange submits and pays the gas.
-    Forwarded,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PerplNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-/// The environment variables a forwarded Perpl venue reads its API key from
-/// when its config names none.
-pub const DEFAULT_PERPL_API_KEY_ENV: &str = "PERPL_API_KEY";
-pub const DEFAULT_PERPL_API_SECRET_ENV: &str = "PERPL_API_SECRET";
-
-impl PerplVenueConfig {
-    pub fn order_entry(&self) -> PerplOrderEntry {
-        self.order_entry.unwrap_or_default()
-    }
-
-    pub fn forwarded(&self) -> bool {
-        self.order_entry() == PerplOrderEntry::Forwarded
-    }
-
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_PERPL_API_KEY_ENV)
-    }
-
-    pub fn api_secret_env(&self) -> &str {
-        self.api_secret_env
-            .as_deref()
-            .unwrap_or(DEFAULT_PERPL_API_SECRET_ENV)
-    }
-}
-
-/// A Bybit spot or linear perpetual market, traded over Bybit V5 websockets
-/// (Private WS + Trade WS) and REST with an HMAC API key and secret.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BybitVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to; must be a multiple of Bybit's `tickSize`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// Product category: `spot` or `linear` (perpetual).
-    #[serde(default)]
-    pub category: Option<BybitCategoryConfig>,
-    /// Bybit's symbol, e.g. `BTCUSDT`.
-    #[serde(default)]
-    pub symbol: Option<String>,
-    /// Linear perpetual only (required for `linear`, refused for `spot`):
-    /// cross-margin leverage, e.g. 5 for 5x. Startup sets it on the account.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Spot only (required to trade spot live, refused for `linear`): the base
-    /// balance the account holds when flat.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// Defaults to mainnet (production).
-    #[serde(default)]
-    pub network: Option<BybitNetworkConfig>,
-    /// Environment variable holding the Bybit API key; defaults to `BYBIT_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// Environment variable holding the Bybit API secret; defaults to `BYBIT_API_SECRET`.
-    #[serde(default)]
-    pub api_secret_env: Option<String>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BybitCategoryConfig {
-    Spot,
-    Linear,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BybitNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-/// The environment variables a Bybit venue reads its API key and secret from
-/// when its config names none.
-pub const DEFAULT_BYBIT_API_KEY_ENV: &str = "BYBIT_API_KEY";
-pub const DEFAULT_BYBIT_API_SECRET_ENV: &str = "BYBIT_API_SECRET";
-
-impl BybitVenueConfig {
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BYBIT_API_KEY_ENV)
-    }
-
-    pub fn api_secret_env(&self) -> &str {
-        self.api_secret_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BYBIT_API_SECRET_ENV)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HelloTradeNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-/// A Binance Spot or USD-M perpetual market, traded over Binance's WebSocket
-/// API and User Data Stream. Market filters (tick, step, minimums) are read
-/// from `exchangeInfo` at startup.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BinanceVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to: a whole multiple of `PRICE_FILTER.tickSize`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// `spot` or `perp` (USD-M perpetual). Optional: inferred from `instrument`
-    /// when unset, and checked against `instrument` when set.
-    #[serde(default)]
-    pub category: Option<BinanceCategoryConfig>,
-    /// Binance symbol as the venue spells it, e.g. `BTCUSDT`. Required.
-    #[serde(default)]
-    pub symbol: Option<String>,
-    /// USD-M perpetual only: initial leverage, a whole number such as 5 for 5x.
-    /// Required for `perp`, forbidden for `spot`.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Spot only: the base balance the account holds when flat. Required for
-    /// `spot` live trading, forbidden for `perp`.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// Defaults to mainnet (production).
-    #[serde(default)]
-    pub network: Option<BinanceNetworkConfig>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// Environment variable holding the Binance API key; defaults to `BINANCE_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// Environment variable holding the Binance API secret (HMAC-SHA256 secret
-    /// or Ed25519 PKCS#8 PEM); defaults to `BINANCE_API_SECRET`.
-    #[serde(default)]
-    pub api_secret_env: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BinanceCategoryConfig {
-    Spot,
-    Perp,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BinanceNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-pub const DEFAULT_BINANCE_API_KEY_ENV: &str = "BINANCE_API_KEY";
-pub const DEFAULT_BINANCE_API_SECRET_ENV: &str = "BINANCE_API_SECRET";
-
-impl BinanceVenueConfig {
-    /// Resolved category: explicit `category`, or inferred from `instrument`
-    /// (`BINANCE.BTCUSDTP` -> `Perp`, `BINANCE.BTCUSDT` -> `Spot`).
-    pub fn resolved_category(&self) -> Option<BinanceCategoryConfig> {
-        if let Some(category) = self.category {
-            return Some(category);
-        }
-        let symbol = self
-            .instrument
-            .as_ref()?
-            .as_str()
-            .strip_prefix("BINANCE.")?;
-        Some(if monte_core::is_perp_symbol(symbol) {
-            BinanceCategoryConfig::Perp
-        } else {
-            BinanceCategoryConfig::Spot
-        })
-    }
-
-    pub fn is_perp(&self) -> bool {
-        self.resolved_category() == Some(BinanceCategoryConfig::Perp)
-    }
-
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BINANCE_API_KEY_ENV)
-    }
-
-    pub fn api_secret_env(&self) -> &str {
-        self.api_secret_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BINANCE_API_SECRET_ENV)
     }
 }
 

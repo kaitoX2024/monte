@@ -168,4 +168,4 @@ USD-M perpetual example (`runtime.json`):
 | Order state machine | `crates/venues/src/binance/orders.rs` (`replies.rs`, `events.rs`, `settle.rs`) |
 | Signing | `crates/venues/src/binance/signing.rs` (RFC 2104 HMAC-SHA256 + `ed25519-dalek`) |
 | Filters & grid formatting | `crates/venues/src/binance/units.rs` (`recorded_size_rules` in `crates/market_data/src/replay/size_rules.rs`, schema v2) |
-| Runtime wiring | `crates/runtime/src/binance.rs`, `worker_venue.rs`, `venue_position.rs`, `wallet_lock.rs`, `wallet_telemetry.rs`, `crates/venues/src/wallet_balances.rs` |
+| Runtime wiring | `crates/runtime/src/binance.rs`, `worker_venue.rs`, `venue_position.rs`, `wallet_lock.rs`, `wallet_telemetry.rs`, `crates/venues/src/wallet_balances/binance.rs` |

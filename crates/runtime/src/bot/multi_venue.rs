@@ -510,6 +510,7 @@ pub(super) fn live_runtime(
                 )
             }
             VenueConfig::AftermathPerps(_)
+            | VenueConfig::Atlas(_)
             | VenueConfig::Crystal(_)
             | VenueConfig::Perpl(_)
             | VenueConfig::HelloTrade(_)
@@ -521,7 +522,9 @@ pub(super) fn live_runtime(
             | VenueConfig::Binance(_)
             | VenueConfig::Bybit(_)
             | VenueConfig::Coinbase(_)
+            | VenueConfig::Qfex(_)
             | VenueConfig::Travix(_)
+            | VenueConfig::Polymarket(_)
             | VenueConfig::Univ3(_)
             | VenueConfig::Univ4(_) => {
                 let (venue, grace, rules) = build_worker_live_venue(venue_config)?;
@@ -635,6 +638,38 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                     strategy_key::api_key_fingerprint(&signer.public_key_hex())
                 )
             }
+            VenueConfig::Polymarket(pm) => {
+                let api_key = strategy_key::from_env_named(pm.api_key_env())
+                    .map_err(|error| CliError::Live(format!("Polymarket: {error}")))?;
+                let priv_key = strategy_key::from_env_named(venue.private_key_env())
+                    .map_err(|error| CliError::Live(format!("Polymarket: {error}")))?;
+                let signer_addr = strategy_key::address(&priv_key)
+                    .map_err(|error| CliError::Live(format!("Polymarket: {error}")))?;
+                let api_fp = format!("polymarket:api:{}", strategy_key::api_key_fingerprint(&api_key));
+                by_address.entry(api_fp).or_default().push(venue);
+                let effective_funder = pm
+                    .funder_address
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| signer_addr.to_ascii_lowercase());
+                let funder_fp = format!("polymarket:funder:{effective_funder}");
+                by_address.entry(funder_fp).or_default().push(venue);
+                signer_addr
+            }
+            VenueConfig::Qfex(qfex) => {
+                let creds = crate::qfex::qfex_credentials(qfex)
+                    .map_err(|error| CliError::Live(format!("QFEX: {error}")))?;
+                if let Some(account_id) = creds.account_id.as_deref() {
+                    let acct_key = format!("qfex:account:{}", account_id.to_ascii_lowercase());
+                    by_address.entry(acct_key).or_default().push(venue);
+                }
+                format!(
+                    "qfex:api:{}",
+                    strategy_key::api_key_fingerprint(&creds.api_key)
+                )
+            }
             _ if venue.signs_with_key() => strategy_key::from_env_named(venue.private_key_env())
                 .and_then(|key| strategy_key::address(&key))
                 .map_err(|error| CliError::Live(format!("{}: {error}", venue.venue_type())))?,
@@ -658,6 +693,16 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                             venue.private_key_env()
                         }
                         VenueConfig::Extended(ext) => ext.api_key_env(),
+                        VenueConfig::Polymarket(pm) if address.starts_with("polymarket:api:") => {
+                            pm.api_key_env()
+                        }
+                        VenueConfig::Polymarket(_) if address.starts_with("polymarket:funder:") => {
+                            "funder_address"
+                        }
+                        VenueConfig::Qfex(_) if address.starts_with("qfex:account:") => {
+                            "account_id"
+                        }
+                        VenueConfig::Qfex(qfex) => qfex.api_key_env(),
                         _ => venue.private_key_env(),
                     };
                     format!("{} ({key_env})", venue.venue_type())

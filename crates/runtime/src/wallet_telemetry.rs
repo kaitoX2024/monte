@@ -106,11 +106,14 @@ impl WalletMonitor {
             VenueConfig::Hyperliquid(v) => v.instrument.clone(),
             VenueConfig::Kraken(v) => v.instrument.clone(),
             VenueConfig::Lighter(v) => v.instrument.clone(),
+            VenueConfig::Atlas(v) => v.instrument.clone(),
             VenueConfig::Okx(v) => v.instrument.clone(),
             VenueConfig::Binance(v) => v.instrument.clone(),
             VenueConfig::Bybit(v) => v.instrument.clone(),
             VenueConfig::Coinbase(v) => v.instrument.clone(),
+            VenueConfig::Qfex(v) => v.instrument.clone(),
             VenueConfig::Travix(v) => v.instrument.clone(),
+            VenueConfig::Polymarket(v) => v.instrument.clone(),
             VenueConfig::Univ3(v) => v.instrument.clone(),
             VenueConfig::Univ4(v) => v.instrument.clone(),
         };
@@ -228,6 +231,7 @@ pub(crate) fn balance_reader(
         },
         VenueConfig::Univ3(v) => {
             BalanceSource::Clmm(monte_venues::clmm::balances::ClmmBalanceSource::Univ3 {
+                chain_id: v.resolved_chain_id(),
                 pool: v
                     .pool_address
                     .clone()
@@ -240,6 +244,7 @@ pub(crate) fn balance_reader(
         }
         VenueConfig::Univ4(v) => {
             BalanceSource::Clmm(monte_venues::clmm::balances::ClmmBalanceSource::Univ4 {
+                chain_id: v.resolved_chain_id(),
                 currency0: v
                     .currency0
                     .clone()
@@ -325,6 +330,15 @@ pub(crate) fn balance_reader(
                 is_perp,
             })
         }
+        VenueConfig::Atlas(v) => BalanceSource::Atlas {
+            api_url: crate::atlas::atlas_api_url(v).into(),
+            market_id: v.market_id.ok_or("Missing ATLAS market")?,
+            instrument: v
+                .instrument
+                .as_ref()
+                .map(|instrument| instrument.to_string())
+                .ok_or("Missing instrument")?,
+        },
         VenueConfig::Lighter(v) => BalanceSource::Lighter {
             rest_url: crate::lighter::lighter_network(v).rest_url.into(),
             market_index: v.market_index.ok_or("Missing Lighter market")?,
@@ -391,6 +405,28 @@ pub(crate) fn balance_reader(
                 signer,
             }
         }
+        VenueConfig::Qfex(v) => {
+            let rest_url = crate::qfex::qfex_endpoints(v).rest_url;
+            let venue_symbol = v
+                .symbol
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or("Missing QFEX symbol")?;
+            let instrument = v
+                .instrument
+                .as_ref()
+                .map(|instrument| instrument.to_string())
+                .ok_or("Missing QFEX instrument")?;
+            let credentials = crate::qfex::qfex_credentials(v)?;
+            BalanceSource::Qfex(monte_venues::qfex::QfexBalanceParams {
+                rest_url,
+                venue_symbol,
+                instrument,
+                credentials,
+            })
+        }
         VenueConfig::Travix(v) => {
             let rest_url = crate::travix::travix_endpoints(v).rest_url;
             let pair_name = v
@@ -411,10 +447,46 @@ pub(crate) fn balance_reader(
                 private_key_hex,
             }
         }
+        VenueConfig::Polymarket(v) => {
+            let token_id = v
+                .token_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or("Missing Polymarket token_id")?;
+            let outcome_label = v
+                .instrument
+                .as_ref()
+                .map(|i| i.as_str().to_owned())
+                .unwrap_or_else(|| "SHARES".to_owned());
+            let private_key_hex =
+                monte_venues::strategy_key::from_env_named(config.private_key_env())?;
+            let sig_type = crate::polymarket::polymarket_signature_type(v);
+            let network = crate::polymarket::polymarket_network(v);
+            let signer = monte_venues::polymarket::PolymarketSigner::new(
+                &private_key_hex,
+                v.funder_address.as_deref(),
+                sig_type,
+                network.chain_id(),
+            )?;
+            let credentials = crate::polymarket::polymarket_credentials(v)?;
+            BalanceSource::Polymarket(monte_venues::polymarket::PolymarketBalanceParams {
+                rest_url: network.default_rest_url().to_owned(),
+                token_id,
+                outcome_label,
+                signer_address: signer.signer_address(),
+                signature_type: sig_type,
+                credentials,
+            })
+        }
     };
-    let rpc_url = if matches!(
+    let rpc_url = if let BalanceSource::Clmm(clmm) = &source {
+        Some(fees::rpc_url_for_chain_from_env(clmm.chain_id()).map_err(|e| e.to_string())?)
+    } else if matches!(
         source,
-        BalanceSource::HelloTrade { .. }
+        BalanceSource::Atlas { .. }
+            | BalanceSource::HelloTrade { .. }
             | BalanceSource::Hyperliquid { .. }
             | BalanceSource::Extended(_)
             | BalanceSource::Kraken { .. }
@@ -423,7 +495,9 @@ pub(crate) fn balance_reader(
             | BalanceSource::Binance { .. }
             | BalanceSource::Bybit { .. }
             | BalanceSource::Coinbase { .. }
+            | BalanceSource::Qfex(_)
             | BalanceSource::Travix { .. }
+            | BalanceSource::Polymarket(_)
     ) {
         None
     } else {

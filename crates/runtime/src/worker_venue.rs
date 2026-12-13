@@ -1,9 +1,9 @@
 //! Live venues whose order entry runs on a worker thread (Crystal, Perpl,
-//! HelloTrade, Hyperliquid, Lighter): the one type the live runner drives for all of
+//! HelloTrade, Hyperliquid, Lighter, ATLAS): the one type the live runner drives for all of
 //! them, and the size limits each sits behind.
 
 use crate::{
-    RuntimeBuildError, aftermath_perps, binance, bybit, coinbase, crystal, hellotrade,
+    RuntimeBuildError, aftermath_perps, atlas, binance, bybit, coinbase, crystal, hellotrade,
     hyperliquid, kraken, lighter, okx, perpl, univ3, univ4,
 };
 use monte_config::VenueConfig;
@@ -81,6 +81,10 @@ pub fn build_worker_live_venue(
             let (live, order_rules) = crate::extended::build_extended_live_venue(config)?;
             Ok((live, crate::extended::extended_shutdown_grace(venue), order_rules))
         }
+        VenueConfig::Atlas(venue) => {
+            let (live, order_rules) = atlas::build_atlas_live_venue(config)?;
+            Ok((live, atlas::atlas_shutdown_grace(venue), order_rules))
+        }
         VenueConfig::Lighter(venue) => {
             let (live, order_rules) = lighter::build_lighter_live_venue(config)?;
             Ok((live, lighter::lighter_shutdown_grace(venue), order_rules))
@@ -101,9 +105,21 @@ pub fn build_worker_live_venue(
             let (live, order_rules) = coinbase::build_coinbase_live_venue(config)?;
             Ok((live, coinbase::coinbase_shutdown_grace(venue), order_rules))
         }
+        VenueConfig::Qfex(venue) => {
+            let (live, order_rules) = crate::qfex::build_qfex_live_venue(config)?;
+            Ok((live, crate::qfex::qfex_shutdown_grace(venue), order_rules))
+        }
         VenueConfig::Travix(venue) => {
             let (live, order_rules) = crate::travix::build_travix_live_venue(config)?;
             Ok((live, crate::travix::travix_shutdown_grace(venue), order_rules))
+        }
+        VenueConfig::Polymarket(venue) => {
+            let (live, order_rules) = crate::polymarket::build_polymarket_live_venue(config)?;
+            Ok((
+                live,
+                crate::polymarket::polymarket_shutdown_grace(venue),
+                order_rules,
+            ))
         }
         other => Err(RuntimeBuildError::UnsupportedVenue(
             other.venue_type().to_owned(),

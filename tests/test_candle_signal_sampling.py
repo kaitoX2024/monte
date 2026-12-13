@@ -8,6 +8,7 @@ import unittest
 
 from monte.candles import CandleSimulation, replay_candles
 from monte.signals import (
+    AggressorTradeImpulse,
     CandleField,
     Cond,
     Constant,
@@ -117,7 +118,12 @@ class CandleSignalSamplingTests(unittest.TestCase):
             series = synthetic_series(tmp)
             out = Path(tmp) / "out.csv"
             out.write_text("previous")
-            for signal in (Midpoint(INSTRUMENT), CandleField("OKX.BTCUSDT", "close"), TimeClock(1)):
+            for signal in (
+                Midpoint(INSTRUMENT),
+                AggressorTradeImpulse(INSTRUMENT, "count"),
+                CandleField("OKX.BTCUSDT", "close"),
+                TimeClock(1),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "unavailable"):
                     replay_candles(series, out, outputs={"sample": signal})
             path = Path(tmp) / "truncated.jsonl"

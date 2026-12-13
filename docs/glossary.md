@@ -154,9 +154,10 @@ commit messages. Use these terms; do not introduce synonyms.
   `XNAS.DBMBP10.ANT`, and `XNAS.DBMBO.ANT`.
   - Replaces: `DATABENTO` as the venue ID. Unlike `KURU`, the archive was
     rewritten to the new names, so nothing persisted keeps the old one.
-- **UNIV4** and **UNIV3**: Uniswap v4 and v3 pools on Monad, venues `UNIV4`
-  and `UNIV3`, as in `UNIV4.143.MONUSDC_500` (the suffix is the pool's fee in
-  pips). We record pools for their prices and do not trade them. A pool has
+- **UNIV4** and **UNIV3**: Uniswap v4 and v3 pools on supported EVM chains,
+  venues `UNIV4` and `UNIV3`, as in `UNIV4.143.MONUSDC_500` (the second segment
+  is the EVM chain ID and the suffix is the pool's fee in pips). We record
+  pools for market data and trade them via `MonteClmmExecutor`. A pool has
   no orders, so its book is drawn from its liquidity, one level per tick,
   each level carrying the **curve range** it covers; see
   [Uniswap v4 market data](venues/market-data/univ4.md).
@@ -305,7 +306,8 @@ Name each activity by what it does, and qualify it with **replay** or
   - In code: `RuntimeBuildOptions.starting_positions`.
 - **Target base quantity**: the base balance a spot account holds when flat, set
   as `target_base_quantity` on a spot venue (`Kuru2`, `Crystal`, `Kraken`,
-  `Extended` spot, `Okx` spot, `Binance` spot, `Bybit` spot, or `Coinbase`) in
+  `Extended` spot, `Okx` spot, `Binance` spot, `Bybit` spot, `Coinbase`, or
+  `Polymarket`) in
   `runtime.json`. A live run starts at the account's base balance minus it.
 - **Global position**: positions in several instruments converted into an
   equivalent position by a global position projector, which states the

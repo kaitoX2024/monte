@@ -216,6 +216,19 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             fills_report_fees: true,
             cancel_all: true,
         },
+        // Orders are named by client order ID (`clientOrderId`, 16 bytes),
+        // assigned before sending; `cancelOrder` takes it as its target, so an
+        // order can be cancelled before its answer (ATLAS API docs, Trading).
+        // The adapter sends no modify: `replaceOrder` always rests a GTC
+        // order and loses queue priority, which a taker does not need.
+        // Resting orders need not be post-only. Each fill report on
+        // `stream.orders` carries its fee. No cancel-all: `cancelAllOrders`
+        // takes every order the account rests on the market, other writers'
+        // too, so shutdown cancels each order by client order ID.
+        "ATLAS" => VenueCapabilities {
+            modify: ModifySupport::Unsupported,
+            ..NO_ADAPTER
+        },
         // Orders are named by client order index, assigned before sending;
         // cancels take it (docs.lighter.xyz, Signing Transactions: "Cancel
         // and modify accept either your client_order_index or the
@@ -362,6 +375,46 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             modify: ModifySupport::Unsupported,
             ..NO_ADAPTER
         },
+        // Established from Polymarket CLOB V2 API docs and `Polymarket/rs-clob-client-v2`
+        // (2026-12): `POST /order` returns a CLOB-assigned `orderID` (order hash)
+        // and `DELETE /order` cancels by `orderID` (not a client-assigned ID);
+        // there is no native modify or cancel-replace endpoint; limit orders
+        // support GTC, GTD, FOK, and FAK (IOC) plus optional `postOnly: true`,
+        // so resting orders need not be post-only; user WS `trade` events and
+        // `GET /data/trades` report `fee_rate_bps` and `trader_side`; and
+        // `DELETE /cancel-market-orders` scoped by `market` + `asset_id` cancels
+        // all resting orders on one outcome token and returns the `canceled`
+        // order IDs alongside user WS `CANCELLATION` events.
+        "POLYMARKET" => VenueCapabilities {
+            client_order_ids: false,
+            modify: ModifySupport::Unsupported,
+            cancel_all: true,
+            ..NO_ADAPTER
+        },
+        // Established from QFEX API docs (`docs.qfex.com`, 2026-12):
+        // - Orders carry a unique `client_order_id` assigned before sending,
+        //   and `cancel_order` with `cancel_order_id_type: "client_order_id"`
+        //   cancels by it (enabling cancels before ACK).
+        // - `modify_order` takes the venue-assigned `order_id` (known after
+        //   ACK), replaces `order_id` on success, and rejects partially filled
+        //   orders (`CANNOT_MODIFY_PARTIAL_FILL`), so modifies are supported
+        //   without pipelining (`ModifyPipelining::None`). Rejected modifies
+        //   leave the resting order intact per QFEX error status docs (should
+        //   be verified live).
+        // - Both `LIMIT GTC` (500 ms speed bump) and `ALO GTC` (no speed bump)
+        //   are accepted, so resting orders need not be post-only.
+        // - `fill_response` and `get_user_trades` report per-fill `fee`.
+        // - `cancel_all_orders` has no symbol filter and spans the whole
+        //   account, so `cancel_all` stays false.
+        "QFEX" => VenueCapabilities {
+            client_order_ids: true,
+            modify: ModifySupport::Supported,
+            rejected_modify_keeps_parent: true,
+            modify_pipelining: ModifyPipelining::None,
+            requires_post_only: false,
+            fills_report_fees: true,
+            cancel_all: false,
+        },
         _ => NO_ADAPTER,
     }
 }
@@ -449,6 +502,16 @@ mod tests {
                 ModifySupport::Supported,
                 false,
                 ModifyPipelining::Unordered,
+                false,
+                true,
+                false,
+            ),
+            (
+                "ATLAS",
+                true,
+                ModifySupport::Unsupported,
+                true,
+                ModifyPipelining::None,
                 false,
                 true,
                 false,
@@ -547,6 +610,26 @@ mod tests {
                 "TRAVIX",
                 false,
                 ModifySupport::Unsupported,
+                true,
+                ModifyPipelining::None,
+                false,
+                true,
+                false,
+            ),
+            (
+                "POLYMARKET",
+                false,
+                ModifySupport::Unsupported,
+                true,
+                ModifyPipelining::None,
+                false,
+                true,
+                true,
+            ),
+            (
+                "QFEX",
+                true,
+                ModifySupport::Supported,
                 true,
                 ModifyPipelining::None,
                 false,

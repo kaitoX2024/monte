@@ -1847,6 +1847,79 @@ fn lighter_venue_names_its_market_account_and_key() {
     );
 }
 
+/// The valid runtime JSON trading ATLAS instead of Kuru, with `venue` as
+/// the body of the venue object.
+fn atlas_runtime_json(venue: &str) -> String {
+    valid_runtime_json()
+        .replace(
+            DEFAULT_VENUE,
+            &format!("\"venue\": {{\n    \"type\": \"Atlas\",\n{venue}\n  }}"),
+        )
+        .replace("KURU2.MONUSDC", "ATLAS.BTCUSDTP")
+}
+
+const ATLAS_VENUE: &str = r#"    "instrument": "ATLAS.BTCUSDTP",
+    "tick_size": 1,
+    "market_id": 4294967297,
+    "account": "0x1111111111111111111111111111111111111111",
+    "nonce_channel": 1,
+    "private_key_env": "ATLAS_KEY",
+    "max_order_quote_notional": 2000"#;
+
+#[test]
+fn parses_atlas_venue() {
+    let config = RuntimeConfig::from_json(&atlas_runtime_json(ATLAS_VENUE)).unwrap();
+    assert_eq!(config.venues[0].venue_type(), "Atlas");
+    assert_eq!(
+        config.venues[0].instrument(),
+        Some(&InstrumentId::from("ATLAS.BTCUSDTP"))
+    );
+    assert_eq!(config.venues[0].tick_size(), Some(1.0));
+    assert_eq!(config.venues[0].target_base_quantity(), None);
+    assert_eq!(config.venues[0].key_use(), KeyUse::Unshared);
+    assert_eq!(config.venues[0].private_key_env(), "ATLAS_KEY");
+    let venue = config.venues[0].as_atlas().unwrap();
+    assert_eq!(venue.market_id, Some(4294967297));
+    assert_eq!(venue.nonce_channel, Some(1));
+    assert_eq!(venue.api_url, None);
+}
+
+#[test]
+fn atlas_venue_names_its_market_and_account() {
+    for (venue, expected) in [
+        (
+            ATLAS_VENUE.replace("    \"market_id\": 4294967297,\n", ""),
+            "venue.market_id: missing integer field",
+        ),
+        (
+            ATLAS_VENUE.replace("4294967297", "1"),
+            "venue.market_id: must be a perp's marketId",
+        ),
+        (
+            ATLAS_VENUE.replace("0x1111111111111111111111111111111111111111", "0x1234"),
+            "venue.account: must be an address",
+        ),
+        (
+            ATLAS_VENUE.replace("\"nonce_channel\": 1", "\"nonce_channel\": 4"),
+            "venue.nonce_channel: must be from 0 to 3",
+        ),
+        (
+            ATLAS_VENUE.replace("ATLAS.BTCUSDTP", "OTHER.BTCUSDTP"),
+            "venue.instrument: Atlas instruments start with ATLAS.",
+        ),
+    ] {
+        assert_validation_message_contains(
+            RuntimeConfig::from_json(&atlas_runtime_json(&venue)),
+            expected,
+        );
+    }
+    let venue = format!("{ATLAS_VENUE},\n    \"taker_fee_bps\": 4.5");
+    assert_json_error_contains(
+        RuntimeConfig::from_json(&atlas_runtime_json(&venue)),
+        "venue.taker_fee_bps: Atlas fills report their own fee, so it is not configurable",
+    );
+}
+
 fn extended_runtime_json(instrument: &str, venue: &str) -> String {
     valid_runtime_json()
         .replace(
@@ -1931,6 +2004,132 @@ fn extended_venue_validates_fields() {
     assert_json_error_contains(
         RuntimeConfig::from_json(&extended_runtime_json("EXTENDED.BTCUSDCP", &venue)),
         "venue.maker_fee_bps: Extended fills report their own fee, so it is not configurable",
+    );
+}
+
+fn polymarket_runtime_json(instrument: &str, venue: &str) -> String {
+    valid_runtime_json()
+        .replace(
+            DEFAULT_VENUE,
+            &format!("\"venue\": {{\n    \"type\": \"Polymarket\",\n{venue}\n  }}"),
+        )
+        .replace("KURU2.MONUSDC", instrument)
+}
+
+const POLYMARKET_INSTRUMENT: &str = "POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172";
+const POLYMARKET_VENUE: &str = r#"    "instrument": "POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172",
+    "token_id": "680365523289402212777539161929193033256950430613224179496882687630311948288",
+    "tick_size": 0.01,
+    "target_base_quantity": 0.0,
+    "max_order_quantity": 100.0"#;
+
+#[test]
+fn parses_polymarket_venue() {
+    let config = RuntimeConfig::from_json(&polymarket_runtime_json(
+        POLYMARKET_INSTRUMENT,
+        POLYMARKET_VENUE,
+    ))
+    .unwrap();
+    assert_eq!(config.venues[0].venue_type(), "Polymarket");
+    assert_eq!(
+        config.venues[0].instrument(),
+        Some(&InstrumentId::from(POLYMARKET_INSTRUMENT))
+    );
+    assert_eq!(config.venues[0].tick_size(), Some(0.01));
+    assert_eq!(config.venues[0].target_base_quantity(), Some(0.0));
+    assert_eq!(config.venues[0].key_use(), KeyUse::Unshared);
+    let venue = config.venues[0].as_polymarket().unwrap();
+    assert_eq!(venue.network, None);
+    assert_eq!(venue.signature_type, None);
+    assert_eq!(venue.api_key_env(), DEFAULT_POLYMARKET_API_KEY_ENV);
+
+    let smart_wallet = format!(
+        "{POLYMARKET_VENUE},\n    \"network\": \"amoy\",\n    \"signature_type\": \"poly1271\",\n    \"funder_address\": \"0x1111111111111111111111111111111111111111\",\n    \"use_exchange_v3\": true,\n    \"enable_heartbeats\": true"
+    );
+    let config = RuntimeConfig::from_json(&polymarket_runtime_json(
+        POLYMARKET_INSTRUMENT,
+        &smart_wallet,
+    ))
+    .unwrap();
+    let venue = config.venues[0].as_polymarket().unwrap();
+    assert_eq!(venue.network, Some(PolymarketNetworkConfig::Amoy));
+    assert_eq!(
+        venue.signature_type,
+        Some(PolymarketSignatureTypeConfig::Poly1271)
+    );
+    assert_eq!(venue.use_exchange_v3, Some(true));
+    assert_eq!(venue.enable_heartbeats, Some(true));
+}
+
+#[test]
+fn polymarket_venue_validates_fields() {
+    for (instrument, venue, expected) in [
+        (
+            "OTHER.YES_12345678",
+            POLYMARKET_VENUE.replace(POLYMARKET_INSTRUMENT, "OTHER.YES_12345678"),
+            "venue.instrument: Polymarket instruments start with POLYMARKET.",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            POLYMARKET_VENUE.replace(
+                "    \"token_id\": \"680365523289402212777539161929193033256950430613224179496882687630311948288\",\n",
+                "",
+            ),
+            "venue.token_id: missing string field",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            POLYMARKET_VENUE.replace(
+                "680365523289402212777539161929193033256950430613224179496882687630311948288",
+                "0xabc",
+            ),
+            "venue.token_id: must be 1..=80 ASCII decimal digits",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            format!("{POLYMARKET_VENUE},\n    \"signature_type\": \"gnosis_safe\""),
+            "venue.funder_address: required when signature_type is proxy, gnosis_safe, or poly1271",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            format!("{POLYMARKET_VENUE},\n    \"funder_address\": \"not-an-address\""),
+            "venue.funder_address: must be a 0x-prefixed 40-hex-char EVM address",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            POLYMARKET_VENUE.replace("\"tick_size\": 0.01", "\"tick_size\": 1.0"),
+            "venue.tick_size: must be strictly between 0 and 1",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            POLYMARKET_VENUE.replace("\"tick_size\": 0.01", "\"tick_size\": 0.0"),
+            "venue.tick_size: must be strictly between 0 and 1",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            format!("{POLYMARKET_VENUE},\n    \"shutdown_grace_secs\": 0"),
+            "venue.shutdown_grace_secs: must be positive",
+        ),
+        (
+            POLYMARKET_INSTRUMENT,
+            format!("{POLYMARKET_VENUE},\n    \"api_key_env\": \"\""),
+            "venue.api_key_env",
+        ),
+    ] {
+        assert_validation_message_contains(
+            RuntimeConfig::from_json(&polymarket_runtime_json(instrument, &venue)),
+            expected,
+        );
+    }
+    let venue = format!("{POLYMARKET_VENUE},\n    \"maker_fee_bps\": 0");
+    assert_json_error_contains(
+        RuntimeConfig::from_json(&polymarket_runtime_json(POLYMARKET_INSTRUMENT, &venue)),
+        "venue.maker_fee_bps: Polymarket fills report their own fee, so it is not configurable",
+    );
+    let venue = format!("{POLYMARKET_VENUE},\n    \"taker_fee_bps\": 0");
+    assert_json_error_contains(
+        RuntimeConfig::from_json(&polymarket_runtime_json(POLYMARKET_INSTRUMENT, &venue)),
+        "venue.taker_fee_bps: Polymarket fills report their own fee, so it is not configurable",
     );
 }
 
