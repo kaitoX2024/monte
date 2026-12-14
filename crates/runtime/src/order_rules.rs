@@ -102,6 +102,28 @@ pub fn okx_order_rules(info: &monte_venues::okx::OkxStartupInfo) -> OrderSizeRul
     }
 }
 
+/// Based: whole lots of `LOT_SIZE.stepSize`, at least `minQty`, and worth at
+/// least the `MIN_NOTIONAL` / `NOTIONAL` minimum, matching what simulation
+/// reads from the recorded market definition (including Atlas markets with
+/// `step_size > 1`, such as `100`).
+pub fn based_order_rules(
+    definition: &monte_venues::based::MarketDefinition,
+) -> Result<OrderSizeRules, String> {
+    let step: f64 = definition
+        .step_size
+        .parse()
+        .map_err(|e| format!("invalid step_size {:?}: {e}", definition.step_size))?;
+    if !step.is_finite() || step <= 0.0 {
+        return Err(format!("step_size {step} is not a positive finite number"));
+    }
+    let size_units = units_per_step(step).unwrap_or(1.0 / step);
+    Ok(OrderSizeRules {
+        size_units: Some(size_units),
+        min_notional: minimum(&definition.min_notional),
+        min_quantity: minimum(&definition.min_qty),
+    })
+}
+
 /// Binance: whole lots of `LOT_SIZE.stepSize`, at least `minQty`, and worth at
 /// least the `NOTIONAL` / `MIN_NOTIONAL` minimum, matching what simulation
 /// reads from the recorded market definition.

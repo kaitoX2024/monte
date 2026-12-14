@@ -80,7 +80,7 @@ Key guarantees:
 | --- | --- | --- |
 | Shadow | `--shadow-live` | Never sent. A local client acknowledges them. |
 | Live simulation | `--live-sim` | Never sent. Executed locally against the live NATS order book by `MultiInstrumentOrderBookExchangeSimulator` with queue modeling, latencies, and venue fees. |
-| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain, over ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bybit's, or QFEX's websocket, or over Coinbase's, Extended's, Lighter's, Polymarket's, or Travix's REST API. |
+| Live | `--live` | Signed and sent to the venue `runtime.json` names: on chain, over ATLAS's, HelloTrade's, Hyperliquid's, Kraken's, OKX's, Binance's, Bybit's, or QFEX's websocket, or over Based's, Coinbase's, Extended's, Lighter's, Polymarket's, or Travix's REST API. |
 
 - All three live-stream modes share the runtime config, signal graph, actor
   logic, post-trade action records, and `VenueEventLoop::process_live_packet`
@@ -88,7 +88,7 @@ Key guarantees:
 - All start in `Stopped` unless `--initial-strategy-mode normal` is passed.
 - There is no per-venue flag: `--live` reads each venue's `type` from
   `runtime.json` (`Kuru2`, `Crystal`, `Perpl`, `AftermathPerps`, `HelloTrade`, `Hyperliquid`,
-  `Kraken`, `Lighter`, `Atlas`, `Extended`, `Okx`, `Binance`, `Bybit`, `Coinbase`,
+  `Kraken`, `Lighter`, `Atlas`, `Based`, `Extended`, `Okx`, `Binance`, `Bybit`, `Coinbase`,
   `Polymarket`, `Qfex`, or `Travix`). Retired KURU1 (`Kuru1` / `Kuru`) configs are refused.
 
 ## Shadow Mode
@@ -262,6 +262,7 @@ are uniform across venues:
 | `COINBASE_API_KEY_NAME` | Coinbase | Yes, or `api_key_name_env` | |
 | `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` | OKX | Yes, or `api_*_env` | |
 | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | Binance | Yes, or `api_*_env` | |
+| `BASED_API_KEY`, `BASED_API_SECRET` | Based | Yes, or `api_*_env` | |
 | `BYBIT_API_KEY`, `BYBIT_API_SECRET` | Bybit | Yes, or `api_*_env` | |
 | `QFEX_API_KEY`, `QFEX_API_SECRET` | QFEX | Yes, or `api_*_env` | |
 | `PERPL_API_KEY`, `PERPL_API_SECRET` | Perpl (`forwarded`) | Yes, or `api_*_env` | |
@@ -282,7 +283,7 @@ are uniform across venues:
   `COINBASE_API_KEY_NAME` and `STRATEGY_PRIVATE_KEY` (the CDP private key);
   Polymarket needs `STRATEGY_PRIVATE_KEY` (Polygon EVM key) and
   `POLYMARKET_API_KEY`, `POLYMARKET_API_SECRET`, `POLYMARKET_API_PASSPHRASE`;
-  OKX, Binance, Bybit, and QFEX use their own API credential variables instead of
+  OKX, Based, Binance, Bybit, and QFEX use their own API credential variables instead of
   `STRATEGY_PRIVATE_KEY`.
 - **Monad gas fees** (`gas_limit * min(max_fee, base_fee + priority_fee)`):
   - Neither gas variable set: `max_fee` follows `eth_gasPrice` (refreshed every
@@ -342,7 +343,7 @@ are uniform across venues:
 
 A run that terminates without landing its cancels (for example, a fatal venue
 error while RPC is down) can leave orders resting on the book. Before trading on
-KURU2, Crystal, Perpl, Aftermath Perps, HelloTrade, Hyperliquid, Kraken, Lighter, ATLAS, Extended,
+KURU2, Crystal, Perpl, Aftermath Perps, HelloTrade, Hyperliquid, Kraken, Lighter, ATLAS, Based, Extended,
 OKX, Binance, Bybit, Coinbase, Travix, or Polymarket, startup:
 
 - cancels every order its account rests in the strategy's market (on ATLAS,
@@ -372,7 +373,7 @@ Startup **refuses to start** when it detects:
 
 **Graceful shutdown** cancels every open order. Venues with cancel-all support
 (`cancel_all` in `crates/core/src/venue_capabilities.rs`, currently HelloTrade,
-Lighter, Extended, Binance, Bybit, and Polymarket) send one cancel-all per instrument so even untracked orders are
+Lighter, Extended, Binance, Based, Bybit, and Polymarket) send one cancel-all per instrument so even untracked orders are
 cleared, while still reporting each order individually.
 
 On **KURU2 through Relay**, graceful shutdown also runs a post-cancel sweep: it
@@ -392,9 +393,9 @@ account read would quote as if flat. After clearing resting orders, startup
 reads the account and initializes position from it (feeding the Quoter's
 position limits, skew, and PnL starting position):
 
-- **Perps** (Perpl, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, ATLAS, Extended perps, OKX perps,
+- **Perps** (Perpl, Aftermath Perps, HelloTrade, Hyperliquid, Lighter, ATLAS, Based perps, Extended perps, OKX perps,
   Binance perps, Bybit linear, Travix): account position in the instrument.
-- **Spot** (KURU2, Crystal, Kraken, Extended spot, OKX spot, Binance spot, Bybit
+- **Spot** (KURU2, Crystal, Kraken, Extended spot, OKX spot, Binance spot, Based spot, Bybit
   spot, Coinbase, Polymarket): account base balance minus `target_base_quantity` in `runtime.json`
   (the base balance held when flat):
   - Fills move base balance by exact fill size, so restarts preserve inventory;
@@ -411,7 +412,7 @@ position limits, skew, and PnL starting position):
 The read uses the same venue queries as wallet balances (HelloTrade
 `account_summary`, Hyperliquid `clearinghouseState`, Kraken `Balance`, Lighter
 `account`, ATLAS `getBalances` and `getPositions`, Extended `balance` / `positions` / `spot/balances`, OKX `balance` /
-`positions`, Binance `/api/v3/account` or `/fapi/v2/account`, Bybit
+`positions`, Binance and Based `/api/v3/account` or `/fapi/v2/account`, Bybit
 `wallet-balance` and `position/list`, Coinbase `accounts`, Polymarket
 `/balance-allowance`, Travix
 `account/balance` and `position`, Perpl `getPosition`, Aftermath Perps

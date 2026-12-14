@@ -41,6 +41,7 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::aftermath_perps::definition::VENUE,
     monte_venues::atlas::VENUE,
     monte_venues::hyperliquid::VENUE,
+    monte_venues::based::VENUE,
     monte_venues::binance::VENUE,
     monte_venues::bitget::VENUE,
     monte_venues::bybit::VENUE,

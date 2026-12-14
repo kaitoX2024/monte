@@ -519,6 +519,7 @@ pub(super) fn live_runtime(
             | VenueConfig::Kraken(_)
             | VenueConfig::Lighter(_)
             | VenueConfig::Okx(_)
+            | VenueConfig::Based(_)
             | VenueConfig::Binance(_)
             | VenueConfig::Bybit(_)
             | VenueConfig::Coinbase(_)
@@ -591,6 +592,11 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                 let key = strategy_key::from_env_named(okx.api_key_env())
                     .map_err(|error| CliError::Live(format!("Okx: {error}")))?;
                 format!("okx:{}", strategy_key::api_key_fingerprint(&key))
+            }
+            VenueConfig::Based(based) => {
+                let key = strategy_key::from_env_named(based.api_key_env())
+                    .map_err(|error| CliError::Live(format!("Based: {error}")))?;
+                format!("based:{}", strategy_key::api_key_fingerprint(&key))
             }
             VenueConfig::Binance(binance) => {
                 let key = strategy_key::from_env_named(binance.api_key_env())
@@ -686,6 +692,7 @@ fn refuse_shared_signers(config: &RuntimeConfig) -> Result<(), CliError> {
                     let key_env = match venue {
                         VenueConfig::Kraken(kraken) => kraken.api_key_env(),
                         VenueConfig::Okx(okx) => okx.api_key_env(),
+                        VenueConfig::Based(based) => based.api_key_env(),
                         VenueConfig::Binance(binance) => binance.api_key_env(),
                         VenueConfig::Bybit(bybit) => bybit.api_key_env(),
                         VenueConfig::Coinbase(cb) => cb.api_key_name_env(),

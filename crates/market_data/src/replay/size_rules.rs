@@ -105,6 +105,8 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "KRAKEN" => ("kraken/events", kraken_rules),
         "OKX" if monte_core::is_perp_symbol(symbol) => ("okx/swap/events", okx_rules),
         "OKX" => ("okx/spot/events", okx_rules),
+        "BASED" if monte_core::is_perp_symbol(symbol) => ("based/perp/events", based_rules),
+        "BASED" => ("based/spot/events", based_rules),
         "BINANCE" if monte_core::is_perp_symbol(symbol) => ("binance/usdm/events", binance_rules),
         "BINANCE" => ("binance/spot/events", binance_rules),
         "BITGET" if monte_core::is_perp_symbol(symbol) => ("bitget/perp/events", bitget_rules),
@@ -303,6 +305,36 @@ fn atlas_rules(definition: &Value) -> Result<RecordedSizeRules> {
         .transpose()?;
     Ok(RecordedSizeRules {
         size_units: Some(units_per_step(lot).unwrap_or(1.0 / lot)),
+        min_notional,
+        min_quantity,
+    })
+}
+
+/// Based (Atlas): whole steps of `step_size`, `min_qty`, and `min_notional`.
+/// Supports Atlas markets whose `step_size > 1` (e.g. `100`) via fractional
+/// `size_units = 1.0 / step`.
+fn based_rules(definition: &Value) -> Result<RecordedSizeRules> {
+    let step = decimal_field(definition, "step_size")?.context("has no step_size")?;
+    anyhow::ensure!(
+        step.is_finite() && step > 0.0,
+        "step_size {step} is not a positive finite number"
+    );
+    let min_notional = decimal_field(definition, "min_notional")?
+        .map(|min| {
+            (min.is_finite() && min >= 0.0)
+                .then_some(min)
+                .with_context(|| format!("min_notional {min} is invalid"))
+        })
+        .transpose()?;
+    let min_quantity = decimal_field(definition, "min_qty")?
+        .map(|min| {
+            (min.is_finite() && min >= 0.0)
+                .then_some(min)
+                .with_context(|| format!("min_qty {min} is invalid"))
+        })
+        .transpose()?;
+    Ok(RecordedSizeRules {
+        size_units: Some(units_per_step(step).unwrap_or(1.0 / step)),
         min_notional,
         min_quantity,
     })
@@ -940,5 +972,35 @@ mod tests {
         );
         assert!(polymarket_rules(&json!({ "min_order_size": "0" })).is_err());
         assert!(polymarket_rules(&json!({ "min_order_size": "-1" })).is_err());
+    }
+
+    #[test]
+    fn based_rules_handle_fractional_and_large_lot_steps() {
+        assert_eq!(
+            based_rules(&json!({
+                "step_size": "0.00001",
+                "min_qty": "0.00001",
+                "min_notional": "10"
+            }))
+            .unwrap(),
+            RecordedSizeRules {
+                size_units: Some(100_000.0),
+                min_notional: Some(10.0),
+                min_quantity: Some(0.00001),
+            }
+        );
+        assert_eq!(
+            based_rules(&json!({
+                "step_size": "100",
+                "min_qty": "100",
+                "min_notional": "10"
+            }))
+            .unwrap(),
+            RecordedSizeRules {
+                size_units: Some(0.01),
+                min_notional: Some(10.0),
+                min_quantity: Some(100.0),
+            }
+        );
     }
 }

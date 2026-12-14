@@ -114,6 +114,8 @@ nanoseconds:
 
 | Venue (stream) | Receive time (replay clock) | Venue time (`timestampNs` → `venue_timestamp_ns`) | Publish / message time (`eventTimestampNs`) |
 | --- | --- | --- | --- |
+| **Based** perp — book (`depth@0ms`) | `receivedTimestampNs` | `T` (Atlas matching-engine time; falls back to `E`; minute images use write time) | `E` (Based API publish time; `null` on minute images) |
+| **Based** perp — trades (`trade`) | `receivedTimestampNs` | `T` (Atlas trade execution time) | `E` (Based API publish time) |
 | **Binance** spot — book (`depth`) | `receivedTimestampNs` | `receivedTimestampNs` (spot partial depth has no venue time; diff depth uses `E`, minute images use write time) | `E` (diff depth only; `null` on partial depth / minute images) |
 | **Binance** spot — trades (`trade`) | `receivedTimestampNs` | `T` (trade execution time) | `E` (event/send time) |
 | **Binance** perp — book (`depth`) | `receivedTimestampNs` | `T` (transaction time; falls back to `E`; minute images use write time) | `E` (event/send time; `null` on minute images) |

@@ -24,6 +24,7 @@ recorder.
 | [Hyperliquid](hyperliquid.md) | Hyperliquid | Levels (`l2` + `bbo`) | Book leads | Live-only | Yes (Levels) | [Yes](../order-entry/hyperliquid.md) |
 | [Lighter](lighter.md) | Lighter | Levels (diffs) | Trades lead | Live-only | Yes (Levels) | [Yes](../order-entry/lighter.md) |
 | [ATLAS](atlas.md) | Off-chain | Levels (diffs) | Not measured | Live-only | Signals only | [Yes](../order-entry/atlas.md) |
+| [Based (Atlas)](based.md) | Zero | Levels (diffs) | Not measured | Live-only | Signals only | [Yes](../order-entry/based.md) |
 | [Binance](binance.md) | Off-chain | Levels (diffs) | Trades lead | Live-only | Yes (Levels) | [Yes](../order-entry/binance.md) |
 | [Bitget](bitget.md) | Off-chain | Levels (diffs) | Trades lead | Live-only | Yes (Levels) | No |
 | [Bybit](bybit.md) | Off-chain | Levels (diffs) | Trades lead | Live-only | Yes (Levels) | [Yes](../order-entry/bybit.md) |

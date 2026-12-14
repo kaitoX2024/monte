@@ -58,6 +58,7 @@ DEFAULT_PASSWORD_LENGTH = 32
 # publishes under `md.<venue>.>` (see `crates/venues/src/`).
 RECORDER_NATS_VENUES: dict[str, str] = {
     "atlas_recorder": "atlas",
+    "based_recorder": "based",
     "binance_recorder": "binance",
     "bitget_recorder": "bitget",
     "bybit_recorder": "bybit",

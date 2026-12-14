@@ -3,7 +3,7 @@
 //! them, and the size limits each sits behind.
 
 use crate::{
-    RuntimeBuildError, aftermath_perps, atlas, binance, bybit, coinbase, crystal, hellotrade,
+    RuntimeBuildError, aftermath_perps, atlas, based, binance, bybit, coinbase, crystal, hellotrade,
     hyperliquid, kraken, lighter, okx, perpl, univ3, univ4,
 };
 use monte_config::VenueConfig;
@@ -92,6 +92,10 @@ pub fn build_worker_live_venue(
         VenueConfig::Okx(venue) => {
             let (live, order_rules) = okx::build_okx_live_venue(config)?;
             Ok((live, okx::okx_shutdown_grace(venue), order_rules))
+        }
+        VenueConfig::Based(venue) => {
+            let (live, order_rules) = based::build_based_live_venue(config)?;
+            Ok((live, based::based_shutdown_grace(venue), order_rules))
         }
         VenueConfig::Binance(venue) => {
             let (live, order_rules) = binance::build_binance_live_venue(config)?;

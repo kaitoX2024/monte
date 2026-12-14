@@ -146,6 +146,22 @@ pub(super) fn load_level_packets(
     )
 }
 
+#[cfg(test)]
+pub(super) fn replay_archive_file(
+    archive: &LevelArchive,
+    path: &Path,
+    instrument: &InstrumentId,
+) -> Result<Vec<MarketDataUpdate>> {
+    let mut segments = Segments::transient();
+    let mut events = Vec::new();
+    read_events(archive, segments.rows(path)?, 0, i64::MAX, &mut events);
+    let mut updates = Vec::new();
+    for event in events {
+        updates.extend(event.into_updates(instrument.clone())?);
+    }
+    Ok(updates)
+}
+
 /// The receive time of the newest archived snapshot at or before `start_ns`,
 /// within [`SEED_LOOKBACK_NS`] of it.
 fn newest_snapshot_ns(

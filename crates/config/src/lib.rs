@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub mod aftermath_perps;
 mod actor_config;
 mod atlas;
+mod based;
 mod component_config;
 mod iteration_validation;
 mod price_collar;
@@ -22,6 +23,10 @@ pub use actor_config::{
     ActorConfig, ActorFields, AggressorConfig, IterationConfig, PriceChangeMode, QuoterConfig,
 };
 pub use atlas::AtlasVenueConfig;
+pub use based::{
+    BasedCategoryConfig, BasedNetworkConfig, BasedVenueConfig, DEFAULT_BASED_API_KEY_ENV,
+    DEFAULT_BASED_API_SECRET_ENV,
+};
 pub use component_config::{
     FeedConfig, GlobalPositionProjectorConfig, LookaheadConfig, PnlMonitorParams, SamplerConfig,
     SignalConfig,
@@ -220,6 +225,7 @@ pub enum VenueConfig {
     Okx(OkxVenueConfig),
     Coinbase(CoinbaseVenueConfig),
     Perpl(PerplVenueConfig),
+    Based(BasedVenueConfig),
     Binance(BinanceVenueConfig),
     Bybit(BybitVenueConfig),
     Qfex(QfexVenueConfig),
@@ -249,6 +255,7 @@ impl<'de> Deserialize<'de> for VenueConfig {
         match venue_type {
             "AftermathPerps" => serde_json::from_value(body).map(Self::AftermathPerps),
             "Atlas" => serde_json::from_value(body).map(Self::Atlas),
+            "Based" => serde_json::from_value(body).map(Self::Based),
             "Kuru2" => serde_json::from_value(body).map(Self::Kuru2),
             "Crystal" => serde_json::from_value(body).map(Self::Crystal),
             "Extended" => serde_json::from_value(body).map(Self::Extended),
@@ -324,6 +331,7 @@ impl VenueConfig {
             Self::Okx(_) => "Okx",
             Self::Coinbase(_) => "Coinbase",
             Self::Perpl(_) => "Perpl",
+            Self::Based(_) => "Based",
             Self::Binance(_) => "Binance",
             Self::Bybit(_) => "Bybit",
             Self::Qfex(_) => "Qfex",
@@ -348,6 +356,7 @@ impl VenueConfig {
             Self::Okx(config) => config.instrument.as_ref(),
             Self::Coinbase(config) => config.instrument.as_ref(),
             Self::Perpl(config) => config.instrument.as_ref(),
+            Self::Based(config) => config.instrument.as_ref(),
             Self::Binance(config) => config.instrument.as_ref(),
             Self::Bybit(config) => config.instrument.as_ref(),
             Self::Qfex(config) => config.instrument.as_ref(),
@@ -368,6 +377,7 @@ impl VenueConfig {
             Self::Extended(venue) => venue.target_base_quantity,
             Self::Kraken(venue) => venue.target_base_quantity,
             Self::Okx(venue) => venue.target_base_quantity,
+            Self::Based(venue) => venue.target_base_quantity,
             Self::Binance(venue) => venue.target_base_quantity,
             Self::Bybit(venue) if venue.category == Some(BybitCategoryConfig::Spot) => {
                 venue.target_base_quantity
@@ -398,12 +408,12 @@ impl VenueConfig {
     }
 
     /// Whether the venue signs with `private_key_env` (`STRATEGY_PRIVATE_KEY`):
-    /// a Perpl venue whose orders are forwarded, or an OKX, Binance, Bybit, or
+    /// a Perpl venue whose orders are forwarded, or an OKX, Based, Binance, Bybit, or
     /// QFEX venue (which sign with API keys and secrets), holds none.
     pub fn signs_with_key(&self) -> bool {
         !matches!(
             self,
-            Self::Okx(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_)
+            Self::Okx(_) | Self::Based(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_)
         ) && !matches!(self, Self::Perpl(config) if config.forwarded())
     }
 
@@ -425,6 +435,7 @@ impl VenueConfig {
             | Self::Kraken(_)
             | Self::Lighter(_)
             | Self::Okx(_)
+            | Self::Based(_)
             | Self::Binance(_)
             | Self::Bybit(_)
             | Self::Coinbase(_)
@@ -446,7 +457,9 @@ impl VenueConfig {
             Self::Hyperliquid(config) => config.private_key_env.as_deref(),
             Self::Kraken(config) => config.private_key_env.as_deref(),
             Self::Lighter(config) => config.private_key_env.as_deref(),
-            Self::Okx(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_) => None,
+            Self::Okx(_) | Self::Based(_) | Self::Binance(_) | Self::Bybit(_) | Self::Qfex(_) => {
+                None
+            }
             Self::Coinbase(config) => config.private_key_env.as_deref(),
             Self::Perpl(config) => config.private_key_env.as_deref(),
             Self::Travix(config) => config.private_key_env.as_deref(),
@@ -470,6 +483,7 @@ impl VenueConfig {
             Self::Okx(config) => config.tick_size,
             Self::Coinbase(config) => config.tick_size,
             Self::Perpl(config) => config.tick_size,
+            Self::Based(config) => config.tick_size,
             Self::Binance(config) => config.tick_size,
             Self::Bybit(config) => config.tick_size,
             Self::Qfex(config) => config.tick_size,
@@ -562,6 +576,10 @@ impl VenueConfig {
             Self::Kraken(config) => Some(config),
             _ => None,
         }
+    }
+
+    pub fn as_based(&self) -> Option<&BasedVenueConfig> {
+        if let Self::Based(config) = self { Some(config) } else { None }
     }
 
     pub fn as_binance(&self) -> Option<&BinanceVenueConfig> {

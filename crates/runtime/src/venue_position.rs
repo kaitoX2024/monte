@@ -46,6 +46,7 @@ pub fn venue_starting_positions(
             AccountRead::Position
         }
         VenueConfig::Okx(venue) if venue.is_perp() => AccountRead::Position,
+        VenueConfig::Based(venue) if venue.is_perp() => AccountRead::Position,
         VenueConfig::Binance(venue) if venue.is_perp() => AccountRead::Position,
         VenueConfig::Bybit(venue)
             if venue.category == Some(monte_config::BybitCategoryConfig::Linear) =>
@@ -57,6 +58,7 @@ pub fn venue_starting_positions(
         | VenueConfig::Kraken(_)
         | VenueConfig::Extended(_)
         | VenueConfig::Okx(_)
+        | VenueConfig::Based(_)
         | VenueConfig::Binance(_)
         | VenueConfig::Bybit(_)
         | VenueConfig::Coinbase(_)
@@ -121,6 +123,9 @@ pub(crate) fn account_address(config: &VenueConfig) -> Result<String, String> {
     }
     if let VenueConfig::Okx(venue) = config {
         return crate::okx::okx_account(venue);
+    }
+    if let VenueConfig::Based(venue) = config {
+        return crate::based::based_account_label(venue);
     }
     if let VenueConfig::Binance(venue) = config {
         return crate::binance::binance_account_label(venue);

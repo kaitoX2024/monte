@@ -1255,6 +1255,24 @@ fn sampling_json(overrides: Value) -> String {
     config.to_string()
 }
 
+#[test]
+fn candles_are_only_available_in_candle_replay() {
+    let signals: Vec<SignalConfig> = serde_json::from_str(
+        r#"[{"type":"CandleField","id":"CandleField:c","instrument":"EX.A","field":"close"}]"#,
+    )
+    .unwrap();
+    let registry = ValidationRegistry::default();
+    registry.validate_candle_signals(&signals).unwrap();
+    let mut errors = Vec::new();
+    validate_signals(&signals, &registry, &mut errors);
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]
+            .message
+            .contains("requires historical candle replay")
+    );
+}
+
 /// Signal sampling configs each guard rejects: a label (the test the row
 /// replaced), the config, and the error it must report.
 #[test]
@@ -3339,19 +3357,107 @@ fn validates_coinbase_spot_venue_config() {
 }
 
 #[test]
-fn candles_are_only_available_in_candle_replay() {
-    let signals: Vec<SignalConfig> = serde_json::from_str(
-        r#"[{"type":"CandleField","id":"CandleField:c","instrument":"EX.A","field":"close"}]"#,
-    )
-    .unwrap();
-    let registry = ValidationRegistry::default();
-    registry.validate_candle_signals(&signals).unwrap();
-    let mut errors = Vec::new();
-    validate_signals(&signals, &registry, &mut errors);
-    assert_eq!(errors.len(), 1);
-    assert!(
-        errors[0]
-            .message
-            .contains("requires historical candle replay")
+fn based_perp_and_spot_venue_config_validation() {
+    let valid = serde_json::json!({
+        "strategy_id": "Strategy:based_btc",
+        "venue": {
+            "type": "Based",
+            "instrument": "BASED.BTCUSDTP",
+            "tick_size": 1.0,
+            "symbol": "BTCUSDT",
+            "leverage": 10,
+            "network": "mainnet"
+        },
+        "strategy": {
+            "actors": [{
+                "id": "Quoter:q",
+                "type": "Quoter",
+                "valuation": "Midpoint:fair",
+                "instrument": "BASED.BTCUSDTP",
+                "quantity": 0.002,
+                "iterations_widen": 2,
+                "iterations_max": 4,
+                "baseline_edge_bps": 4,
+                "prop_skew_entry": 0.3,
+                "prop_skew_exit": 0.15,
+                "prop_maintain": 0.4,
+                "price_change_mode": "modify",
+                "post_only": true
+            }],
+            "signals": [{"id": "Midpoint:fair", "type": "Midpoint", "instrument": "BASED.BTCUSDTP"}],
+            "feeds": [{"instrument": "BASED.BTCUSDTP"}],
+            "pnl_monitor_params": {"drawdown_reduce": 2, "drawdown_shutdown": 5}
+        }
+    });
+    let parsed = RuntimeConfig::from_json(&valid.to_string()).unwrap();
+    assert_eq!(parsed.venues[0].venue_type(), "Based");
+    assert_eq!(parsed.venues[0].key_use(), KeyUse::Unshared);
+    assert!(parsed.venues[0].as_based().unwrap().is_perp());
+    assert_eq!(
+        parsed.venues[0].as_based().unwrap().api_key_env(),
+        "BASED_API_KEY"
     );
+
+    // Fee overrides are refused because Based reports fees on fills.
+    let mut with_fee = valid.clone();
+    with_fee["venue"]["maker_fee_bps"] = serde_json::json!(1.5);
+    let err = RuntimeConfig::from_json(&with_fee.to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("fills report their own fee"), "{err}");
+
+    // Category mismatch with instrument suffix is refused.
+    let mut mismatch = valid.clone();
+    mismatch["venue"]["category"] = Value::from("spot");
+    assert!(
+        runtime_error_paths(&mismatch)
+            .iter()
+            .any(|(path, _)| path == "venue.category")
+    );
+
+    // Non-uppercase symbol (e.g. BTCUSDT-PERP) is refused.
+    let mut bad_sym = valid.clone();
+    bad_sym["venue"]["symbol"] = Value::from("BTCUSDT-PERP");
+    assert!(
+        runtime_error_paths(&bad_sym)
+            .iter()
+            .any(|(path, _)| path == "venue.symbol")
+    );
+
+    // Based Spot rejects price_change_mode: modify (native modify is perp-only).
+    let spot_modify = serde_json::json!({
+        "strategy_id": "Strategy:based_btc_spot",
+        "venue": {
+            "type": "Based",
+            "category": "spot",
+            "instrument": "BASED.BTCUSDT",
+            "tick_size": 1.0,
+            "symbol": "BTCUSDT",
+            "network": "mainnet"
+        },
+        "strategy": {
+            "actors": [{
+                "id": "Quoter:q",
+                "type": "Quoter",
+                "valuation": "Midpoint:fair",
+                "instrument": "BASED.BTCUSDT",
+                "quantity": 0.002,
+                "iterations_widen": 2,
+                "iterations_max": 4,
+                "baseline_edge_bps": 4,
+                "prop_skew_entry": 0.3,
+                "prop_skew_exit": 0.15,
+                "prop_maintain": 0.4,
+                "price_change_mode": "modify",
+                "post_only": true
+            }],
+            "signals": [{"id": "Midpoint:fair", "type": "Midpoint", "instrument": "BASED.BTCUSDT"}],
+            "feeds": [{"instrument": "BASED.BTCUSDT"}],
+            "pnl_monitor_params": {"drawdown_reduce": 2, "drawdown_shutdown": 5}
+        }
+    });
+    let err = RuntimeConfig::from_json(&spot_modify.to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("BASED spot has no native modify"), "{err}");
 }

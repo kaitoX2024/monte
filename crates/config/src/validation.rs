@@ -508,23 +508,26 @@ fn validate_quoter_venue_rules(
         .split_once('.')
         .map_or(instrument.as_str(), |(venue, _)| venue);
     let capabilities = venue_capabilities(venue);
-    if quoter.price_change_mode == PriceChangeMode::Modify
-        && !capabilities.allows_modify(quoter.post_only)
-    {
-        let message = if capabilities.modify == ModifySupport::PostOnlyOnly {
-            format!(
-                "{venue} sends a modify as one in-place replace only for a post-only Quoter; set \
-                 post_only: true, or use cancel_then_submit, cancel_and_submit, or submit_then_cancel"
-            )
-        } else {
-            format!(
-                "{venue} has no native modify; use cancel_then_submit, cancel_and_submit, or submit_then_cancel"
-            )
-        };
-        errors.push(ValidationError::new(
-            format!("{path}.price_change_mode"),
-            message,
-        ));
+    if quoter.price_change_mode == PriceChangeMode::Modify {
+        let message = crate::based::spot_modify_error(venue, instrument.as_str())
+            .map(str::to_owned)
+            .or_else(|| {
+                (!capabilities.allows_modify(quoter.post_only)).then(|| {
+                    if capabilities.modify == ModifySupport::PostOnlyOnly {
+                        format!(
+                            "{venue} sends a modify as one in-place replace only for a post-only Quoter; set \
+                             post_only: true, or use cancel_then_submit, cancel_and_submit, or submit_then_cancel"
+                        )
+                    } else {
+                        format!(
+                            "{venue} has no native modify; use cancel_then_submit, cancel_and_submit, or submit_then_cancel"
+                        )
+                    }
+                })
+            });
+        if let Some(message) = message {
+            errors.push(ValidationError::new(format!("{path}.price_change_mode"), message));
+        }
     }
     if capabilities.requires_post_only && !quoter.post_only {
         errors.push(ValidationError::new(
@@ -1113,6 +1116,7 @@ fn validate_separate_signing_keys(
         },
         errors,
     );
+    crate::based::validate_distinct_based_api_keys(venues, listed_venues, errors);
     validate_distinct_api_key_envs(
         venues,
         listed_venues,
@@ -1227,6 +1231,7 @@ pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationErr
         }
         VenueConfig::Kraken(config) => crate::venues::kraken::validate_kraken_venue(config, errors),
         VenueConfig::Atlas(config) => crate::atlas::validate_atlas_venue(config, errors),
+        VenueConfig::Based(config) => crate::based::validate_based_venue(config, errors),
         VenueConfig::Extended(config) => {
             crate::venues::extended::validate_extended_venue(config, errors)
         }

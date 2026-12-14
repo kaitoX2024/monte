@@ -110,6 +110,7 @@ Venues that resolve their own markets, and the entry each lists:
 | Venue | Entry |
 | --- | --- |
 | Hyperliquid | `{"coin": "xyz:ANT"}` |
+| Based (Atlas) | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Binance | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Bitget | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` |
 | Bybit | `{"category": "spot" \| "linear", "symbol": "BTCUSDT"}` |

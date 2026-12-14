@@ -442,7 +442,7 @@ To add or remove instruments on a host:
      --execute
    ```
 
-4. **Restart the recorder if needed** *(target host)*. The 13 venues marked
+4. **Restart the recorder if needed** *(target host)*. The 16 venues marked
    *Hot-reloads* below pick up changes automatically without a restart. For
    other venues, restart the unit:
 
@@ -458,6 +458,7 @@ Defined by `NATIVE_ID_RECORDERS` in
 | Venue(s) | Recorder binary | Entry to add to `"instruments"` | Notes |
 | --- | --- | --- | --- |
 | Hyperliquid | `hyperliquid_recorder` | `{"coin": "MON"}` or `{"coin": "xyz:ANT"}` | Hot-reloads |
+| Based (Atlas) | `based_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BASED_CATEGORY`; hot-reloads |
 | Binance | `binance_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BINANCE_CATEGORY`; hot-reloads |
 | Bybit | `bybit_recorder` | `{"category": "spot" \| "linear", "symbol": "BTCUSDT"}` | Must match unit's `BYBIT_CATEGORY`; hot-reloads |
 | Bitget | `bitget_recorder` | `{"category": "spot" \| "perp", "symbol": "BTCUSDT"}` | Must match unit's `BITGET_CATEGORY`; hot-reloads |
@@ -486,8 +487,8 @@ Defined by `NATIVE_ID_RECORDERS` in
   market (see [On-chain venues](recorder-setup/onchain.md) and
   [Recorder Setup](recorder-setup/README.md#venues)).
 - **How it reaches the recorder:** `services.py validate` checks entry shape,
-  duplicates, and single-category matches (`BINANCE_CATEGORY`, `BITGET_CATEGORY`,
-  `BYBIT_CATEGORY`, `GATE_CATEGORY`, `OKX_CATEGORY`); whether an ID exists on the venue is checked by the recorder
+  duplicates, and single-category matches (`BASED_CATEGORY`, `BINANCE_CATEGORY`,
+  `BITGET_CATEGORY`, `BYBIT_CATEGORY`, `GATE_CATEGORY`, `OKX_CATEGORY`); whether an ID exists on the venue is checked by the recorder
   at startup. `generate` writes each unit's list to
   `/etc/monte/recorded-instruments/<name>.json` and sets
   `MARKET_DATA_RECORDED_INSTRUMENTS` on that unit only (never in the shared env

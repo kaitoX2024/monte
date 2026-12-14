@@ -74,9 +74,11 @@ impl QueueModel {
                 crossing_spares_canceling: true,
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
-            // ATLAS, CDC, KuCoin, Travix, and Upbit have no simulator queue model
-            // until their multi-hour level-queue measurements are established.
+            // ATLAS, Based, CDC, KuCoin, Travix, and Upbit have no simulator
+            // queue model until their multi-hour level-queue measurements are
+            // established.
             SourceExchange::Atlas
+            | SourceExchange::Based
             | SourceExchange::Cdc
             | SourceExchange::Kucoin
             | SourceExchange::Travix
