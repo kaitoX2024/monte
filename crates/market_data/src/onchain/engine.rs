@@ -97,6 +97,8 @@ pub(crate) struct Engine<V: OnchainVenue> {
     writer: Option<WindowWriter>,
     /// Maximum duration a single `venue.verify` call may run.
     verify_deadline: Duration,
+    /// Incremented whenever boundary verification modifies book state or fees.
+    verify_generation: u64,
 }
 
 impl MarketWindow {
@@ -240,7 +242,13 @@ impl<V: OnchainVenue> Engine<V> {
             last_received_ns: 0,
             writer: None,
             verify_deadline: VERIFY_DEADLINE,
+            verify_generation: 0,
         }
+    }
+
+    /// Monotonic counter bumped whenever boundary `verify` changes state or fees.
+    pub(crate) fn verify_generation(&self) -> u64 {
+        self.verify_generation
     }
 
     #[cfg(test)]
@@ -535,7 +543,34 @@ impl<V: OnchainVenue> Engine<V> {
                         )
                         .await
                         {
-                            Ok(Ok(())) => {}
+                            Ok(Ok(outcome)) => {
+                                if outcome.state_changed {
+                                    self.verify_generation += 1;
+                                }
+                                if self.live && !outcome.updates.is_empty() {
+                                    let mut by_market: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+                                    for (index, update) in outcome.updates {
+                                        by_market.entry(index).or_default().push(update);
+                                    }
+                                    let received_ns = self.receive_now();
+                                    let block_number = self.last_block.number;
+                                    let timestamp_ns = self.last_block.timestamp_ns;
+                                    let (exchange, kind) =
+                                        (self.venue.exchange(), self.venue.market_type());
+                                    for (index, updates) in by_market {
+                                        let market = &self.venue.markets()[index];
+                                        sink.publish_block(
+                                            block_number,
+                                            exchange,
+                                            kind,
+                                            market,
+                                            timestamp_ns,
+                                            received_ns,
+                                            updates,
+                                        );
+                                    }
+                                }
+                            }
                             Ok(Err(error)) => eprintln!(
                                 "{}: verify after block {} failed: {error:#}",
                                 self.venue.exchange(),

@@ -22,7 +22,7 @@ zero-indexed aggregate order book level for one instrument.
   aggregate level `level` (`0` is the best level).
 - **AMM curve fields (`near_price`, `far_price`):** where a taker of the level
   starts and ends on an AMM pool's curve, before fees; `near_price` at level 0
-  is the pool's price. Only UNIV3 and UNIV4 levels carry curve ranges.
+  is the pool's price. Only UNIV3, UNIV4, and SLIPSTREAM levels carry curve ranges.
 - **Invalid when:**
   - The requested `level` does not exist on `side`.
   - `field` is `near_price` or `far_price` and the level has no AMM curve

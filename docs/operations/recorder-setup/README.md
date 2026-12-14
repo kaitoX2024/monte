@@ -33,7 +33,7 @@ Related docs:
 | Venues | Missed data |
 | --- | --- |
 | Based, Binance, Bitget, Bybit, CDC, Coinbase, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
-| Crystal, KURU2, Perpl, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC; see [market data spec](../../reference/market-data-spec/README.md). |
+| Crystal, KURU2, Perpl, SLIPSTREAM, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC; see [market data spec](../../reference/market-data-spec/README.md). |
 | Databento | Backfillable from Databento's historical API. |
 | Pyth Pro | Backfillable from Pyth Pro's REST history (`price/range`). |
 
@@ -119,6 +119,7 @@ segments fall back to `legacy-market.json`; see
 | [OKX](../../venues/market-data/okx.md) | `okx_recorder` | `inst_id` |
 | [Perpl](../../venues/market-data/perpl.md) | `perpl_recorder` | `market_id` |
 | [Polymarket](../../venues/market-data/polymarket.md) | `polymarket_recorder` | `token_id` |
+| [Slipstream](../../venues/market-data/slipstream.md) | `slipstream_recorder` | `chain_id`, `pool_address` |
 | [UNIV3](../../venues/market-data/univ3.md) | `univ3_recorder` | `chain_id`, `pool_address` |
 | [UNIV4](../../venues/market-data/univ4.md) | `univ4_recorder` | `chain_id`, `pool_id`, pool key |
 | [Upbit](../../venues/market-data/upbit.md) | `upbit_recorder` | `market` |

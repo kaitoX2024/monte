@@ -63,6 +63,7 @@ and process layout.
 | Uniswap v4 (UNIV4) | [✓](venues/market-data/univ4.md) | [✓](venues/order-entry/univ4.md) | Ethereum, Monad, HyperEVM, Base, Arbitrum One, Elysium | Spot (AMM) | Levels, drawn from each pool |
 | Aftermath Perps (AFPERPS) | [✓](venues/market-data/aftermath-perps.md) | [✓](venues/order-entry/aftermath-perps.md) | Sui | Perpetual | Order by order |
 | Extended | [✓](venues/market-data/extended.md) | [✓](venues/order-entry/extended.md) | Starknet / Arc | Spot, perpetual | Levels |
+| Aerodrome / Aero Slipstream (SLIPSTREAM) | [✓](venues/market-data/slipstream.md) |  | Base, Elysium | Spot (AMM) | Levels, drawn from each pool |
 | Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual | Levels |
 | Lighter | [✓](venues/market-data/lighter.md) | [✓](venues/order-entry/lighter.md) | Lighter | Perpetual | Levels |
 | ATLAS | [✓](venues/market-data/atlas.md) | [✓](venues/order-entry/atlas.md) | Off-chain | Spot, perpetual | Levels |
@@ -90,11 +91,12 @@ and process layout.
 ## Concepts
 
 - **Market data**
-  - [Market Data](concepts/market-data.md): what each venue sends, which
-    clock a packet runs on, the corrections applied to a book, and when a
-    feed is invalid.
-    - [Instruments](reference/instruments.md): canonical instrument IDs and
-      where to find which instruments exist.
+  - [Market Data](concepts/market-data.md): order books from first principles,
+    how venues stream books and trades, clocks, depth limits, feed validity,
+    and automatic book repairs.
+    - [Instruments](reference/instruments.md): what an instrument is, base vs.
+      quote units, product types, canonical `VENUE.SYMBOL` vs. native IDs,
+      contract multipliers, and how `monte` discovers markets.
     - [Market Data by Venue](venues/market-data/README.md): what each venue
       publishes, its data granularity, and how we record it.
   - How recorders, parsers, and feeds work underneath:
@@ -102,6 +104,9 @@ and process layout.
 - **Signals**
   - [Signals](concepts/signals.md): values, validity, impulses, and
     dependencies.
+    - [Why a Signal Graph?](concepts/why-signal-graph.md): why `monte` models
+      market state as a reactive DAG instead of pandas rewrites or monolithic
+      strategy callbacks.
     - [Signal Callbacks](concepts/signal-callbacks.md): which callback a
       Signal implements, and when each runs.
   - How the Engine orders callbacks and builds configs:

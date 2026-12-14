@@ -117,13 +117,14 @@ starts, when a market joins, and on every UTC minute:
 | KURU2 | `BookUpdatesPacked`, `TradesPacked`, and `PassiveBandUpdated` logs | Order updates for orders placed and removed, maker fills as combined trade and order updates, and each passive liquidity band as a bid at its low price and an ask a fixed spread above it. The contract has no per-order book view, so with no archived book snapshot to resume from, the recorder rebuilds the book from the market's deployment |
 | Perpl | Order lifecycle events | Order updates for placement, change, cancellation, authority cancel, and expiry, plus maker fills as combined trade and order updates. `OrderExpired` comes from the venue, unlike the inferred [stale-order removal](../concepts/market-data.md#removing-stale-orders-in-order-by-order-sources) |
 
-UNIV3 and UNIV4 are on chain but have no orders: their recorders draw a book
+SLIPSTREAM, UNIV3, and UNIV4 are on chain but have no orders: their recorders draw a book
 of one level per tick from each pool's liquidity, and send level batches
 instead of order updates, each level carrying the curve range it covers. Each
 `Swap` is a public trade followed by a level batch of the levels it moved;
 liquidity changes (and v4's protocol fee changes) are level batches. The
 minute snapshot is the drawn book, 501 levels a side, as a recorder book
-snapshot. See [Uniswap v4 market data](../venues/market-data/univ4.md).
+snapshot. See [Uniswap v4 market data](../venues/market-data/univ4.md) and
+[Slipstream market data](../venues/market-data/slipstream.md).
 
 ## How far a book reaches
 
@@ -167,7 +168,7 @@ What the Engine keeps:
 
 - Replay and the strategy keep a deep level venue's book only within
   `max_book_depth_bps` of the midpoint, 200 bps by default (Binance, Bybit,
-  Coinbase, Gate, Kraken, KuCoin, Lighter, OKX, UNIV3, UNIV4); see
+  Coinbase, Gate, Kraken, KuCoin, Lighter, OKX, SLIPSTREAM, UNIV3, UNIV4); see
   [Feed settings](../concepts/strategies/config.md#feed-settings). Binance and
   Kraken books, and Coinbase, Lighter, and OKX MON books, are therefore much
   shallower than the venue sends.

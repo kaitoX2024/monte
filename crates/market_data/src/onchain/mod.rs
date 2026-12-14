@@ -187,6 +187,15 @@ impl HeldMarkets {
     }
 }
 
+/// What window-boundary [`OnchainVenue::verify`] changed on the venue's books.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct VerifyOutcome {
+    /// Normalized book updates produced by verification (e.g. dynamic fee repricing).
+    pub updates: Vec<(usize, MarketDataUpdate)>,
+    /// Whether verification changed any market state (fee refresh or chain repair).
+    pub state_changed: bool,
+}
+
 /// The venue-specific half of the pipeline.
 pub(crate) trait OnchainVenue {
     /// Every market's book at a block boundary. Cloned when the proposed
@@ -301,8 +310,8 @@ pub(crate) trait OnchainVenue {
     /// returned `Err` without stopping recording. Implementations must remain
     /// cancel-safe: do not leave `state` partially mutated across `.await`
     /// points.
-    async fn verify(&self, _state: &mut Self::State, _at: &BlockRef) -> Result<()> {
-        Ok(())
+    async fn verify(&self, _state: &mut Self::State, _at: &BlockRef) -> Result<VerifyOutcome> {
+        Ok(VerifyOutcome::default())
     }
 
     /// The next block after `after` this venue must act on even when it has

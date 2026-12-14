@@ -154,13 +154,15 @@ commit messages. Use these terms; do not introduce synonyms.
   `XNAS.DBMBP10.ANT`, and `XNAS.DBMBO.ANT`.
   - Replaces: `DATABENTO` as the venue ID. Unlike `KURU`, the archive was
     rewritten to the new names, so nothing persisted keeps the old one.
-- **UNIV4** and **UNIV3**: Uniswap v4 and v3 pools on supported EVM chains,
-  venues `UNIV4` and `UNIV3`, as in `UNIV4.143.MONUSDC_500` (the second segment
-  is the EVM chain ID and the suffix is the pool's fee in pips). We record
-  pools for market data and trade them via `MonteClmmExecutor`. A pool has
-  no orders, so its book is drawn from its liquidity, one level per tick,
-  each level carrying the **curve range** it covers; see
-  [Uniswap v4 market data](venues/market-data/univ4.md).
+- **UNIV4**, **UNIV3**, and **SLIPSTREAM**: concentrated-liquidity AMM pools
+  on supported EVM chains — Uniswap v4 (`UNIV4`), Uniswap v3 (`UNIV3`), and
+  Aerodrome/Aero Slipstream (`SLIPSTREAM`), as in `UNIV4.143.MONUSDC_500`
+  (chain ID + fee in pips) or `SLIPSTREAM.99901.HYPEUSDC_100` (chain ID +
+  `tickSpacing`). We record all three for market data and trade `UNIV3`/`UNIV4`
+  via `MonteClmmExecutor`. A pool has no orders, so its book is drawn from its
+  liquidity, one level per tick, each level carrying the **curve range** it
+  covers; see [Uniswap v4 market data](venues/market-data/univ4.md) and
+  [Slipstream market data](venues/market-data/slipstream.md).
 - **Instrument**: one tradable book on one venue. Its **instrument ID** is
   `VENUE.SYMBOL`, for example `KURU2.MONUSDC`.
   - Replaces: market (as a synonym), pair, product.

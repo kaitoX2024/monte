@@ -51,7 +51,7 @@ and OKX, and one per Databento `(dataset, schema)` subscription).
 | Market-data API | Databento | `RotatingAvroWriter`; `databento_backfill` for history | Yes, through the historical API |
 | Market-data API, quotes only | [Pyth Pro](../venues/market-data/pyth.md) | `RotatingAvroWriter`; `pyth_backfill` for history | Yes, through the REST history API |
 | On-chain, order-by-order | Crystal, KURU2, Perpl | The shared on-chain engine (`OnchainVenue`) | Yes, from chain logs |
-| On-chain, levels drawn from a pool | UNIV3, UNIV4 | The shared on-chain engine (`OnchainVenue`) | Yes, from chain logs |
+| On-chain, levels drawn from a pool | SLIPSTREAM, UNIV3, UNIV4 | The shared on-chain engine (`OnchainVenue`) | Yes, from chain logs |
 
 Whether a venue can re-fetch the past is the main difference between the
 kinds: it decides how restarts work, whether a gap is permanent, and whether
@@ -136,7 +136,7 @@ book.
   snapshot every minute, in their own snapshot stream (so also one segment per
   window), plus one when a run starts or a market joins. Without one, an
   order-keyed book cannot be rebuilt from events alone.
-- **UNIV3 and UNIV4** write each pool's state every minute in their own
+- **SLIPSTREAM, UNIV3, and UNIV4** write each pool's state every minute in their own
   snapshot stream, from which the level book is drawn.
 - **Binance (diff stream), Bitget, Bybit, CDC, Gate, Kraken, KuCoin, and
   Polymarket** recorders keep the book and write an image of it every minute

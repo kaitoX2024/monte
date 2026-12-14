@@ -64,6 +64,7 @@ pub mod replay;
 mod rotating_writer;
 pub mod segment_compaction;
 mod sequenced_obu;
+pub mod slipstream;
 mod stale_orders;
 pub mod sui_bcs;
 pub mod sui_onchain;

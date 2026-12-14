@@ -34,7 +34,7 @@ levels of one side and walking the opposite side's depth for that quantity.
   - If the opposite-side walk reaches a price beyond `max_depth_bps`, or runs
     out of displayed levels, any remaining quantity is filled at the capped
     price.
-- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4) are priced
+- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) are priced
   along their curve range rather than at their far-edge price.
 - **Invalid when:** the resting side required by `metric` has fewer than
   `levels` levels.

@@ -431,6 +431,16 @@ class MarketDataCatalogTests(unittest.TestCase):
                 "UNIV4",
                 "8453.ETHUSDC_500",
             ),
+            (
+                ("slipstream", "99901", "incremental", "0x5ecb73050f35d8bd67231512c3bef91ad0b3dcc7"),
+                "SLIPSTREAM",
+                "99901.KNTQHYPE_200",
+            ),
+            (
+                ("slipstream", "8453", "snapshot", "0xb2cc224c1c9fee385f8ad6a55b4d94e92359dc59"),
+                "SLIPSTREAM",
+                "8453.ETHUSDC_100",
+            ),
         ]
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -503,6 +513,8 @@ class MarketDataCatalogTests(unittest.TestCase):
             "lighter/perp/events/BTC": "LIGHTER.BTCUSDCP",
             "binance/usdm/events/XAUTUSDT": "BINANCE.XAUTUSDTP",
             "perpl/orderbook_snapshots/10": "PERPL.MONAUSDP",
+            "slipstream/99901/incremental/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
+            "slipstream/99901/snapshot/0x97796d80b6a1db78632f7451196b04f307329eb6": "SLIPSTREAM.99901.HYPEUSDC_100",
         }
         fixtures = Path("tests/fixtures/market_data")
         for market_dir, instrument in expected.items():
@@ -510,6 +522,25 @@ class MarketDataCatalogTests(unittest.TestCase):
                 segment = sorted((fixtures / market_dir).rglob("*.avro"))[0]
                 key, _ = classify_partition(tuple(market_dir.split("/")), segment_path=segment)
                 self.assertEqual(key.instrument_id, instrument)
+
+    def test_slipstream_depth3_partition_returns_none(self) -> None:
+        with TemporaryDirectory() as tmp:
+            segment = self._write_avro(
+                Path(tmp) / "segment.avro",
+                _avro_header(
+                    {
+                        "market_definition": json.dumps(
+                            {"instrument": "SLIPSTREAM.99901.KNTQHYPE_200"}
+                        ).encode(),
+                    }
+                ),
+            )
+            self.assertIsNone(
+                classify_partition(
+                    ("slipstream", "incremental", "0x5ecb73050f35d8bd67231512c3bef91ad0b3dcc7"),
+                    segment_path=segment,
+                )
+            )
 
     @staticmethod
     def _write_avro(path: Path, body: bytes) -> Path:

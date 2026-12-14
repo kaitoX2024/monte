@@ -98,7 +98,7 @@ Ranges travel beside the levels rather than on them: each `BookUpdate` carries `
 - **Exact cost of any size:** `PriceForSize`, `PriceForNotional`, and `PriceForRestingQuantity` price levels with a `CurveRange` along their curve (liquidity follows from quantity and range; fee follows from `price / far_price`). On MON/USDC this moved `PriceForNotional` by about 0.5 bp toward the taker compared with pricing every level at its far edge.
 - **Level edges:** `BookField` exposes `near_price` and `far_price` at every level.
 - **Fallback for range-unaware readers:** a reader that ignores ranges sees a conservative book where every price is one a taker gets or beats.
-- **Scope:** only UNIV3 and UNIV4 levels carry a range; on every other venue the range is `None` and `near_price` / `far_price` are invalid.
+- **Scope:** only UNIV3, UNIV4, and SLIPSTREAM levels carry a range; on every other venue the range is `None` and `near_price` / `far_price` are invalid.
 - **Tick spacing:** tick spacing (10 on the 0.05% pool) only limits where liquidity can start and end; drawn levels are always one tick wide.
 
 What replay and live consumers receive (`SourceExchange::Univ4`, a level venue):

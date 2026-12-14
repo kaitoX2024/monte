@@ -1,5 +1,5 @@
 use super::*;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed};
+use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, VerifyOutcome};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
@@ -258,7 +258,7 @@ impl OnchainVenue for FakeVenue {
         self.markets = desired.iter().map(|dir| market_key(dir)).collect();
         Ok(true)
     }
-    async fn verify(&self, state: &mut Self::State, at: &BlockRef) -> Result<()> {
+    async fn verify(&self, state: &mut Self::State, at: &BlockRef) -> Result<VerifyOutcome> {
         self.verified.borrow_mut().push(at.number);
         if let Some(delay) = self.verify_delay {
             tokio::time::sleep(delay).await;
@@ -271,7 +271,7 @@ impl OnchainVenue for FakeVenue {
                 state.insert(market.dir.clone(), repair);
             }
         }
-        Ok(())
+        Ok(VerifyOutcome::default())
     }
 }
 

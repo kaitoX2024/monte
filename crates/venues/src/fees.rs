@@ -122,6 +122,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // pay 5.0 bps maker / 10.0 bps taker; commodities and equity indices
         // pay 2.0 bps maker / 5.0 bps taker (specify in simulation spec).
         qfex::VENUE => bps(5.0, 10.0),
+        // Slipstream pools adjust swap fees dynamically via `swapFeeManager`
+        // and suffix their instrument IDs with `tickSpacing` rather than fee,
+        // so there is no static bps default from the symbol alone.
+        crate::slipstream::definition::VENUE => None,
         _ => None,
     }
 }
@@ -221,6 +225,8 @@ mod tests {
             "BTCUSD",
             "TRAVIX.BTCUSDCP",
             "UNIV3.143.MONUSDC_10000",
+            // Slipstream suffixes tick spacing, not fee, and uses dynamic fees.
+            "SLIPSTREAM.99901.KNTQHYPE_200",
         ] {
             assert_eq!(fees(instrument), None, "{instrument}");
         }

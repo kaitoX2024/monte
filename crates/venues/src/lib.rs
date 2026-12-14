@@ -29,6 +29,7 @@ pub mod pyth;
 pub mod qfex;
 pub mod resting_at_startup;
 pub mod signing;
+pub mod slipstream;
 pub mod strategy_key;
 pub mod sui;
 pub mod travix;

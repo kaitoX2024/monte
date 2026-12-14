@@ -65,6 +65,7 @@ See [System Overview](docs/architecture/overview.md) for the full packet lifecyc
 | **Uniswap v4 (UNIV4)** | [✓](docs/venues/market-data/univ4.md) | [✓](docs/venues/order-entry/univ4.md) | Ethereum, Monad, HyperEVM, Base, Arbitrum One, Elysium | Spot (AMM) | Levels (from pool) |
 | **Aftermath Perps (AFPERPS)** | [✓](docs/venues/market-data/aftermath-perps.md) | [✓](docs/venues/order-entry/aftermath-perps.md) | Sui | Perpetual | Order by order |
 | **Extended** | [✓](docs/venues/market-data/extended.md) | [✓](docs/venues/order-entry/extended.md) | Starknet / Arc | Spot, perpetual | Levels |
+| **Aerodrome / Aero Slipstream (SLIPSTREAM)** | [✓](docs/venues/market-data/slipstream.md) | | Base, Elysium | Spot (AMM) | Levels (from pool) |
 | **Hyperliquid** | [✓](docs/venues/market-data/hyperliquid.md) | [✓](docs/venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual | Levels |
 | **Lighter** | [✓](docs/venues/market-data/lighter.md) | [✓](docs/venues/order-entry/lighter.md) | Lighter | Perpetual | Levels |
 | **ATLAS** | [✓](docs/venues/market-data/atlas.md) | [✓](docs/venues/order-entry/atlas.md) | Off-chain | Perpetual | Levels |

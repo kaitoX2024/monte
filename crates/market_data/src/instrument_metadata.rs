@@ -58,6 +58,7 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::polymarket::VENUE,
     monte_venues::univ3::definition::VENUE,
     monte_venues::univ4::definition::VENUE,
+    monte_venues::slipstream::definition::VENUE,
     monte_venues::upbit::VENUE,
     // No sizes: each side replays at `pyth::NOMINAL_QUANTITY` base units.
     monte_venues::pyth::VENUE,

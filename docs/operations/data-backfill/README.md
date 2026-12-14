@@ -7,15 +7,15 @@
   Polymarket, Upbit). A stopped recorder
   there leaves a gap only an independent recording can fill.
 - **On-chain backfills run by block; Databento and Pyth Pro by timestamp.**
-  `backfill.py` covers Databento, Pyth Pro, Kuru, and Perpl; KURU2, Crystal, UNIV3,
-  and UNIV4 run their recorder with `END_BLOCK`.
+  `backfill.py` covers Databento, Pyth Pro, Kuru, and Perpl; KURU2, Crystal, SLIPSTREAM,
+  UNIV3, and UNIV4 run their recorder with `END_BLOCK`.
 - **Every run needs `MARKET_DATA_RECORDED_INSTRUMENTS`,** listing markets by
   native ID. There is no "all", and no recorder reads a market config.
 - **Stage, verify, then promote.** Write to an isolated staging root, finalize
   and inspect, then promote into `MARKET_DATA_ROOT`; run `backfill.py plan`
   before `run`.
 - **A bounded on-chain run needs a starting book.** Perpl and Crystal walk
-  the chain at `START_BLOCK - 1`; UNIV3 and UNIV4 read each pool's storage
+  the chain at `START_BLOCK - 1`; SLIPSTREAM, UNIV3, and UNIV4 read each pool's storage
   there.
 
 Read [Recording](../../architecture/recording.md) first. Fixtures:
@@ -61,6 +61,7 @@ markets to record, by native ID. There is no "all".
 | Kuru, KURU2, Crystal | `{"instruments": [{"market_address": "0x..."}]}` |
 | UNIV3 | `{"instruments": [{"chain_id": 143, "pool_address": "0x..."}]}` |
 | UNIV4 | `{"instruments": [{"chain_id": 143, "pool_id": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 500, "tick_spacing": 10, "hooks": "0x..."}]}` |
+| SLIPSTREAM | `{"instruments": [{"chain_id": 99901, "pool_address": "0x..."}]}` |
 
 - **No recorder reads a market config**, so `backfill.py` takes none.
 - **`backfill.py` passes its own environment through** to the recorder, so

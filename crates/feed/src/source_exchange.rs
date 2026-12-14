@@ -35,6 +35,8 @@ pub enum SourceExchange {
     Univ3,
     /// Uniswap v4 pools, drawn as a book of one-tick levels.
     Univ4,
+    /// Aerodrome/Velodrome Slipstream CLMM pools, drawn as a book of one-tick levels.
+    Slipstream,
     Upbit,
     /// Databento order-by-order subscriptions (`XNAS.DBMBO.*`, `ARCX.DBMBO.*`,
     /// `BATS.DBMBO.*`, `XNYS.DBMBO.*`, `EDGX.DBMBO.*`), carrying the exchange
@@ -89,6 +91,7 @@ impl SourceExchange {
             Some(("TRAVIX", _)) => Self::Travix,
             Some(("UNIV3", _)) => Self::Univ3,
             Some(("UNIV4", _)) => Self::Univ4,
+            Some(("SLIPSTREAM", _)) => Self::Slipstream,
             Some(("UPBIT", _)) => Self::Upbit,
             Some((venue, rest)) if is_databento_mbo_instrument(venue, rest) => {
                 Self::DatabentoMbo(venue.to_owned())
@@ -110,7 +113,8 @@ impl SourceExchange {
             | Self::Perpl
             | Self::Crystal
             | Self::Univ3
-            | Self::Univ4 => true,
+            | Self::Univ4
+            | Self::Slipstream => true,
             Self::Atlas
             | Self::Based
             | Self::Binance
@@ -167,8 +171,10 @@ impl SourceExchange {
             | Self::Travix
             | Self::Univ3
             | Self::Univ4
+            | Self::Slipstream
             | Self::Upbit
             | Self::Other(_) => false,
+
         }
     }
 
@@ -176,8 +182,8 @@ impl SourceExchange {
     /// enough that a feed of it is worth capping, rather than the shallow
     /// image Hyperliquid sends on every message. A Coinbase ETH-USD book runs
     /// to about 19,500 levels, and a Binance BTCUSDT perp book from the
-    /// diff-depth recorder to thousands, and a UNIV3 or UNIV4 pool's drawn
-    /// book to 501 levels a side. See `max_book_depth_bps` in
+    /// diff-depth recorder to thousands, and a UNIV3, UNIV4, or SLIPSTREAM
+    /// pool's drawn book to 501 levels a side. See `max_book_depth_bps` in
     /// `docs/concepts/strategies/README.md`.
     ///
     /// A Binance recording from the 20-level partial stream takes the cap too,
@@ -199,7 +205,8 @@ impl SourceExchange {
             | Self::Okx
             | Self::Travix
             | Self::Univ3
-            | Self::Univ4 => true,
+            | Self::Univ4
+            | Self::Slipstream => true,
             Self::AftermathPerps
             | Self::Hyperliquid
             | Self::Kuru
@@ -234,7 +241,7 @@ impl SourceExchange {
     /// own book every minute and publish it as a venue snapshot (Bitget's,
     /// CDC's, Extended's, Gate's, KuCoin's, Kraken's, Polymarket's, and
     /// Travix's from their first recording), and the order-keyed recorders and
-    /// the UNIV3 and UNIV4 recorders publish one a minute as a recorder
+    /// the UNIV3, UNIV4, and SLIPSTREAM recorders publish one a minute as a recorder
     /// snapshot (`MarketDataUpdate::is_recorder_book_snapshot`). All three
     /// wait. See `Feed::is_valid` and `docs/architecture/feed-validity.md`.
     ///
@@ -270,6 +277,7 @@ impl SourceExchange {
             | Self::Travix
             | Self::Univ3
             | Self::Univ4
+            | Self::Slipstream
             | Self::Upbit
             | Self::DatabentoMbo(_) => true,
             // ATLAS, like Lighter, snapshots only on subscribe.
@@ -313,6 +321,7 @@ impl SourceExchange {
             | Self::Travix
             | Self::Univ3
             | Self::Univ4
+            | Self::Slipstream
             | Self::Upbit
             | Self::DatabentoMbo(_)
             | Self::Other(_) => false,

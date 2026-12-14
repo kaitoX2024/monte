@@ -25,7 +25,7 @@ instrument's aggregate order book.
   - `ask`: walks aggregate ask depth and emits the average fill price to buy
     `target_qty`.
   - `mean`: emits the average of the `bid` and `ask` VWAP prices.
-- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4) carry the
+- **AMM pool levels:** levels drawn from an AMM pool (UNIV3, UNIV4, SLIPSTREAM) carry the
   curve range they cover, and `PriceForSize` prices them along the curve
   (exactly what the pool charges for that portion) rather than at the level's
   far-edge price.

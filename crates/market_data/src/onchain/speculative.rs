@@ -163,6 +163,8 @@ pub(crate) struct Speculator<V: OnchainVenue, S: LiveSink> {
     /// Bumped whenever the book is taken from the engine, so logs fetched
     /// before, with the filters of the time, are not applied after.
     generation: u64,
+    /// Last finalized `engine.verify_generation()` observed on take/resync.
+    last_verify_generation: u64,
     resyncs: u64,
 }
 
@@ -176,6 +178,7 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             snapshot_ns,
             last_received_ns: 0,
             generation: 0,
+            last_verify_generation: 0,
             resyncs: 0,
         }
     }
@@ -324,6 +327,11 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             self.resync(engine, "the market list changed");
             return Ok(());
         }
+        if engine.verify_generation() != self.last_verify_generation {
+            self.last_verify_generation = engine.verify_generation();
+            self.resync(engine, "finalized book updated during boundary verification");
+            return Ok(());
+        }
         let mut by_block: BTreeMap<u64, Vec<Forwarded>> = BTreeMap::new();
         for packet in forwarded {
             by_block.entry(packet.block).or_default().push(packet);
@@ -407,6 +415,7 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
     fn take_engine_book(&mut self, engine: &Engine<V>) {
         let base = engine.last_block().clone();
         self.generation += 1;
+        self.last_verify_generation = engine.verify_generation();
         self.pending = self.pending.split_off(&(base.number + 1));
         self.book = Some(Book {
             state: engine.state().clone(),

@@ -68,6 +68,8 @@ pub struct ChainSpec {
     pub wrapped_native: &'static str,
     pub univ3_factory: Option<&'static str>,
     pub univ4_pool_manager: Option<&'static str>,
+    pub slipstream_factory: Option<&'static str>,
+    pub slipstream_storage: Option<crate::univ3::PoolStorageLayout>,
     pub http_rpc_env: &'static str,
     pub ws_rpc_env: &'static str,
     pub default_http_rpc: Option<&'static str>,
@@ -84,6 +86,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: ETHEREUM_WRAPPED_NATIVE,
         univ3_factory: Some("0x1f98431c8ad98523631ae4a59f267346ea31f984"),
         univ4_pool_manager: Some("0x000000000004444c5dc75cb358380d2e3de08a90"),
+        slipstream_factory: None,
+        slipstream_storage: None,
         http_rpc_env: "ETHEREUM_RPC_URL",
         ws_rpc_env: "ETHEREUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://ethereum-rpc.publicnode.com"),
@@ -97,6 +101,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: MONAD_WRAPPED_NATIVE,
         univ3_factory: Some("0x204faca1764b154221e35c0d20abb3c525710498"),
         univ4_pool_manager: Some("0x188d586ddcf52439676ca21a244753fa19f9ea8e"),
+        slipstream_factory: None,
+        slipstream_storage: None,
         http_rpc_env: "RPC_URL",
         ws_rpc_env: "RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.monad.xyz"),
@@ -110,6 +116,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: HYPEREVM_WRAPPED_NATIVE,
         univ3_factory: Some("0xf0db7b58379503491d857db50ac9ece64c653918"),
         univ4_pool_manager: Some("0x12d4fd9c5dedd00ab8a0bce2cf0167bbf94b6b1f"),
+        slipstream_factory: None,
+        slipstream_storage: None,
         http_rpc_env: "HYPEREVM_RPC_URL",
         ws_rpc_env: "HYPEREVM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.hyperliquid.xyz/evm"),
@@ -123,6 +131,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: BASE_WRAPPED_NATIVE,
         univ3_factory: Some("0x33128a8fc17869897dce68ed026d694621f6fdfd"),
         univ4_pool_manager: Some("0x498581ff718922c3f8e6a244956af099b2652b2b"),
+        slipstream_factory: Some(crate::slipstream::BASE_FACTORY),
+        slipstream_storage: Some(crate::slipstream::BASE_SLIPSTREAM_STORAGE),
         http_rpc_env: "BASE_RPC_URL",
         ws_rpc_env: "BASE_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://mainnet.base.org"),
@@ -136,6 +146,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: ARBITRUM_WRAPPED_NATIVE,
         univ3_factory: Some("0x1f98431c8ad98523631ae4a59f267346ea31f984"),
         univ4_pool_manager: Some("0x360e68faccca8ca495c1b759fd9eee466db9fb32"),
+        slipstream_factory: None,
+        slipstream_storage: None,
         http_rpc_env: "ARBITRUM_RPC_URL",
         ws_rpc_env: "ARBITRUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://arb1.arbitrum.io/rpc"),
@@ -149,6 +161,8 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         wrapped_native: ELYSIUM_WRAPPED_NATIVE,
         univ3_factory: Some("0x1707327f626496a7b5b3872e7e4d2879df7d7a9f"),
         univ4_pool_manager: Some("0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"),
+        slipstream_factory: Some(crate::slipstream::ELYSIUM_FACTORY),
+        slipstream_storage: Some(crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE),
         http_rpc_env: "ELYSIUM_RPC_URL",
         ws_rpc_env: "ELYSIUM_RPC_WEBSOCKET_URL",
         default_http_rpc: Some("https://rpc.elysium.kinetiq.xyz"),
@@ -397,6 +411,32 @@ mod registry_tests {
         }
 
         assert!(ensure_known_chain("UNIV4", 999_999).is_err());
+        assert_eq!(
+            crate::slipstream::factory(BASE_CHAIN_ID).unwrap(),
+            "0x5e7bb104d84c7cb9b682aac2f3d509f5f406809a"
+        );
+        assert_eq!(
+            crate::slipstream::storage(BASE_CHAIN_ID).unwrap(),
+            crate::slipstream::BASE_SLIPSTREAM_STORAGE
+        );
+        assert_eq!(
+            crate::slipstream::factory(ELYSIUM_CHAIN_ID).unwrap(),
+            crate::slipstream::ELYSIUM_FACTORY
+        );
+        assert_eq!(
+            crate::slipstream::storage(ELYSIUM_CHAIN_ID).unwrap(),
+            crate::slipstream::ELYSIUM_SLIPSTREAM_STORAGE
+        );
+        for non_slipstream in [
+            ETHEREUM_CHAIN_ID,
+            MONAD_CHAIN_ID,
+            HYPEREVM_CHAIN_ID,
+            ARBITRUM_CHAIN_ID,
+            999_999,
+        ] {
+            assert!(crate::slipstream::factory(non_slipstream).is_err(), "{non_slipstream}");
+            assert!(crate::slipstream::storage(non_slipstream).is_err(), "{non_slipstream}");
+        }
     }
 
     #[test]

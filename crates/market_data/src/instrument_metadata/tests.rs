@@ -56,6 +56,8 @@ fn venues_resolving_base_unit_markets_need_no_entry() {
         "POLYMARKET.FED-JAN-2027_YES_01234567",
         "UNIV3.143.MONUSDC_3000",
         "UNIV4.143.MONUSDC_500",
+        "SLIPSTREAM.99901.KNTQHYPE_200",
+        "SLIPSTREAM.8453.ETHUSDC_100",
         "CDC.NEWUSD",
         "CDC.NEWUSDP",
         "GATE.NEWUSDT",

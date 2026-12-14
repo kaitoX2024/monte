@@ -1,7 +1,7 @@
 # On-chain Recording Engine
 
 - **One shared loop for all on-chain venues** (Crystal, Kuru, KURU2, Perpl,
-  UNIV3, UNIV4) in
+  SLIPSTREAM, UNIV3, UNIV4) in
   [`src/onchain/engine.rs`](../../../crates/market_data/src/onchain/engine.rs).
 - **`END_BLOCK` selects bounded backfill vs. live follow mode:** bounded runs
   stop at `END_BLOCK`; live runs follow finalized blocks indefinitely.
@@ -134,6 +134,7 @@ How each venue seeds:
 | Kuru, KURU2 | The archive only. KURU2's first run must therefore start at market deployment. |
 | Crystal | Always walks the chain: each market at its own newest snapshot block, or every market at the block before `START_BLOCK` for a backfill. |
 | UNIV3 | Always reads each pool's state from its storage: at its own newest snapshot block, at the block before `START_BLOCK` for a backfill, or at the finalized head with nothing archived. |
+| SLIPSTREAM | Always reads each pool's state from its chain-specific storage layout (`(6, 16, 17, 18)` on Base, `(6, 13, 14, 15)` on Elysium) plus instantaneous `fee()` and `unstakedFee()`. |
 | UNIV4 | Always reads each pool's state from the pool manager's storage: at its own newest snapshot block, at the block before `START_BLOCK` for a backfill, or at the finalized head with nothing archived. |
 | Perpl | Walks the chain by default, falling back to the archive. Also keeps expired-order metadata (`perpl/checkpoint/expired_orders.json`), which no snapshot carries. |
 

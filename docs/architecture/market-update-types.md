@@ -116,8 +116,8 @@ multi-level source update produces one callback, not one per level.
 | Perpl maker fill | Apply a combined order and trade update. |
 | Crystal `OrdersUpdated` entry | Apply an order place, cancel, or decrease. |
 | Crystal `Fill` | Apply a combined order and trade update. |
-| UNIV3 or UNIV4 `Swap` | Apply a public trade, then a level batch of the levels the swap moved. Each level carries the curve range it covers. |
-| UNIV4 `ModifyLiquidity` or `ProtocolFeeUpdated`, UNIV3 `Mint` or `Burn` | Apply a level batch of the levels it moved. |
+| UNIV3, UNIV4, or SLIPSTREAM `Swap` | Apply a public trade, then a level batch of the levels the swap moved. Each level carries the curve range it covers. |
+| UNIV4 `ModifyLiquidity` or `ProtocolFeeUpdated`, UNIV3 or SLIPSTREAM `Mint` or `Burn` | Apply a level batch of the levels it moved. |
 | KURU2 live or non-live book record | Apply an order place or removal. |
 | KURU2 active trade record | Apply a combined order and trade update. |
 | KURU2 passive trade record | Apply a public trade only. |
@@ -208,7 +208,7 @@ feed KURU2.MONUSDC removed 1 stale bid (20 at 0.0215) crossed by a trade at 0.02
 
 A level venue (Binance, Bitget, Bybit, CDC, Coinbase, Gate, Kraken, KuCoin,
 Lighter, OKX, Polymarket, Upbit, non-MBO Databento, Hyperliquid, HelloTrade,
-UNIV3, UNIV4) sends an absolute
+SLIPSTREAM, UNIV3, UNIV4) sends an absolute
 quantity per price and never a crossing book, so a delta that leaves a level
 resting proves the other side does not rest through it:
 

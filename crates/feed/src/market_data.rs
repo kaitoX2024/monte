@@ -1370,6 +1370,18 @@ mod tests {
             assert!(exchange.is_order_by_order(), "{instrument}");
             assert!(!exchange.caps_book_depth(), "{instrument}");
         }
+        for instrument in [
+            "UNIV3.143.MONUSDC_3000",
+            "UNIV4.143.MONUSDC_500",
+            "SLIPSTREAM.99901.KNTQHYPE_200",
+        ] {
+            let exchange = exchange(instrument);
+            assert!(exchange.is_onchain(), "{instrument}");
+            assert!(!exchange.is_order_by_order(), "{instrument}");
+            assert!(exchange.caps_book_depth(), "{instrument}");
+            assert!(exchange.feed_waits_for_a_snapshot(), "{instrument}");
+            assert!(!exchange.trades_lead_the_book(), "{instrument}");
+        }
     }
 
     #[test]
