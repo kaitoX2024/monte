@@ -1686,6 +1686,227 @@ fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
     );
 }
 
+fn order_id(actor: &str, side: Side, nonce: u64) -> InternalOrderId {
+    InternalOrderId::from(format!("Strategy:test|{actor}|{}|{nonce}", side.as_str()))
+}
+
+/// The orders a cancel can name, read from their statuses rather than from
+/// the manager's indexes, in order ID order.
+fn cancelable_by_status(
+    manager: &OrderManager,
+    actor_id: &ActorId,
+    instrument: &InstrumentId,
+) -> Vec<InternalOrderId> {
+    let cancel_identifier = manager.cancel_identifier_for(instrument);
+    manager
+        .orders()
+        .values()
+        .filter(|order| {
+            &order.actor_id == actor_id
+                && &order.instrument == instrument
+                && order.is_cancelable_with(cancel_identifier)
+        })
+        .map(|order| order.internal_order_id.clone())
+        .collect()
+}
+
+/// After every step of an order's life, and after a batch that fails or goes
+/// unsent, `Cancel` and `CancelAllForActor` name exactly the orders whose
+/// statuses allow a cancel, whichever ID the venue cancels by.
+#[test]
+fn cancels_name_exactly_the_cancelable_orders_after_every_transition() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let q1 = ActorId::from("Quoter:q1");
+    let q2 = ActorId::from("Quoter:q2");
+    let q1_buy = order_id("Quoter:q1", Side::Buy, 1);
+    let q1_sell = order_id("Quoter:q1", Side::Sell, 2);
+    let q1_ioc = order_id("Quoter:q1", Side::Buy, 3);
+    let q2_buy = order_id("Quoter:q2", Side::Buy, 4);
+    let q1_late_buy = order_id("Quoter:q1", Side::Buy, 5);
+    let q1_new_buy = order_id("Quoter:q1", Side::Buy, 6);
+
+    let limit = |actor_id: &ActorId, side, price| OrderIntent::SubmitLimit {
+        actor_id: actor_id.clone(),
+        instrument: instrument.clone(),
+        side,
+        price,
+        quantity: 5.0,
+        post_only: false,
+    };
+    let cancel = |actor_id: &ActorId, side| OrderIntent::Cancel {
+        actor_id: actor_id.clone(),
+        instrument: instrument.clone(),
+        side,
+    };
+    let cancel_all = |actor_id: &ActorId| OrderIntent::CancelAllForActor {
+        actor_id: actor_id.clone(),
+        instrument: instrument.clone(),
+    };
+    let modify = |price| OrderIntent::ModifyLimit {
+        actor_id: q1.clone(),
+        instrument: instrument.clone(),
+        side: Side::Buy,
+        price,
+        quantity: 5.0,
+    };
+    let accepted = |timestamp, internal_order_id: &InternalOrderId| OrderEvent::Accepted {
+        timestamp,
+        internal_order_id: internal_order_id.clone(),
+        venue_order_id: VenueOrderId::from("venue"),
+        transaction_hash: None,
+    };
+
+    type Step<'a> = Box<dyn Fn(&mut OrderManager) + 'a>;
+    let steps: Vec<Step<'_>> = vec![
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_intents(
+                    [
+                        limit(&q1, Side::Buy, 99.5),
+                        limit(&q1, Side::Sell, 101.0),
+                        OrderIntent::SubmitIoc {
+                            actor_id: q1.clone(),
+                            instrument: instrument.clone(),
+                            side: Side::Buy,
+                            limit_price: 100.0,
+                            quantity: 5.0,
+                        },
+                        limit(&q2, Side::Buy, 98.0),
+                        limit(&q1, Side::Buy, 97.0),
+                    ],
+                    100,
+                )
+                .unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            for internal_order_id in [&q1_buy, &q1_sell, &q2_buy] {
+                manager
+                    .apply_order_event(accepted(101, internal_order_id))
+                    .unwrap();
+            }
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_order_event(bid_fill(102, &q1_buy, "fill-1", 2.0))
+                .unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_intents([cancel(&q1, Side::Sell)], 103)
+                .unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_order_event(cancel_rejected(
+                    104,
+                    &q1_sell,
+                    RejectReason::OrderNotLive("busy".to_owned()),
+                ))
+                .unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager.apply_intents([modify(99.5)], 105).unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_order_event(accepted(106, &q1_new_buy))
+                .unwrap();
+            manager
+                .apply_order_event(OrderEvent::CancelAccepted {
+                    timestamp: 106,
+                    internal_order_id: q1_buy.clone(),
+                    transaction_hash: None,
+                })
+                .unwrap();
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_order_event(OrderEvent::Rejected {
+                    timestamp: 107,
+                    internal_order_id: q1_late_buy.clone(),
+                    reason: RejectReason::PostOnlyWouldCross("crosses".to_owned()),
+                    transaction_hash: None,
+                })
+                .unwrap();
+            manager
+                .apply_order_event(OrderEvent::Expired {
+                    timestamp: 107,
+                    internal_order_id: q1_ioc.clone(),
+                    transaction_hash: None,
+                })
+                .unwrap();
+        }),
+        // The cancel is rolled back with the modify that fails after it.
+        Box::new(|manager: &mut OrderManager| {
+            assert!(
+                manager
+                    .apply_intents([cancel(&q2, Side::Buy), modify(f64::NAN)], 108)
+                    .is_err()
+            );
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            let requests = manager.apply_intents([cancel_all(&q1)], 109).unwrap();
+            assert!(!requests.is_empty());
+            manager.revert_unsent_requests(&requests);
+        }),
+        Box::new(|manager: &mut OrderManager| {
+            manager
+                .apply_order_event(bid_fill(110, &q1_new_buy, "fill-2", 5.0))
+                .unwrap();
+        }),
+        // A venue that cancels by its own ID needs the ack first.
+        Box::new(|manager: &mut OrderManager| {
+            let current = std::mem::replace(manager, OrderManager::new("Strategy:test"));
+            *manager = current.with_cancel_identifier(CancelOrderIdentifier::VenueOrderId);
+        }),
+    ];
+
+    let managers: [fn() -> OrderManager; 3] = [
+        || OrderManager::new("Strategy:test"),
+        || {
+            OrderManager::new("Strategy:test")
+                .with_cancel_identifier(CancelOrderIdentifier::VenueOrderId)
+        },
+        || {
+            OrderManager::new("Strategy:test").with_cancel_identifier_for_instrument(
+                "KURU1.MONUSDC",
+                CancelOrderIdentifier::VenueOrderId,
+            )
+        },
+    ];
+    let probes = [
+        (cancel_all(&q1), &q1, None),
+        (cancel_all(&q2), &q2, None),
+        (cancel(&q1, Side::Buy), &q1, Some(Side::Buy)),
+        (cancel(&q1, Side::Sell), &q1, Some(Side::Sell)),
+        (cancel(&q2, Side::Buy), &q2, Some(Side::Buy)),
+    ];
+    for new_manager in managers {
+        for done in 0..=steps.len() {
+            for (probe, actor_id, side) in &probes {
+                let mut manager = new_manager();
+                for step in &steps[..done] {
+                    step(&mut manager);
+                }
+                let mut expected = cancelable_by_status(&manager, actor_id, &instrument);
+                if let Some(side) = side {
+                    expected.retain(|internal_order_id| {
+                        manager.live_order(internal_order_id).unwrap().side == *side
+                    });
+                    expected.truncate(1);
+                }
+                let canceled = manager
+                    .apply_intents([probe.clone()], 200)
+                    .unwrap()
+                    .iter()
+                    .map(|request| request.internal_order_id().clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(canceled, expected, "after {done} steps: {probe:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
     let mut manager = OrderManager::new("Strategy:test");

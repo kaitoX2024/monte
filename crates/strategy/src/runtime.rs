@@ -509,7 +509,7 @@ impl StrategyRuntime {
         signal_notifications: &[SignalNotification],
         force_all: bool,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
+        let mut projected_sell_quantities = self.projected_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
@@ -569,7 +569,7 @@ impl StrategyRuntime {
             return Vec::new();
         }
 
-        let mut projected_sell_quantities = self.working_sell_quantities();
+        let mut projected_sell_quantities = self.projected_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
@@ -612,7 +612,7 @@ impl StrategyRuntime {
         events: &[ActorOrderEvent],
         mode_changed: bool,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
+        let mut projected_sell_quantities = self.projected_sell_quantities();
         let mut intents = Vec::new();
         let evaluate_all = mode_changed
             || events
@@ -662,7 +662,7 @@ impl StrategyRuntime {
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
         actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantities = self.working_sell_quantities();
+        let mut projected_sell_quantities = self.projected_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
@@ -751,6 +751,16 @@ impl StrategyRuntime {
                 }
             }
         }
+    }
+
+    /// The starting point for `gate_short_capacity`'s per-instrument sell
+    /// projection: [`Self::working_sell_quantities`], or an empty map when no
+    /// `max_short_position` is set, since the gate then never reads it.
+    fn projected_sell_quantities(&self) -> BTreeMap<InstrumentId, f64> {
+        if self.state.max_short_position.is_none() {
+            return BTreeMap::new();
+        }
+        self.working_sell_quantities()
     }
 
     pub fn working_sell_quantity(&self) -> f64 {
