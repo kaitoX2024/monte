@@ -40,8 +40,8 @@ commit messages. Use these terms; do not introduce synonyms.
     and `-perp` for those six) listed under `recorders` in the deployment
     config.
   - Replaces: listener, capture writer, capture service, market data writer,
-    feed writer, `*_market_data_writer`, and, for Kuru and Perpl,
-    `kuru_historical_market_data_writer` and `perpl_backfill`
+    feed writer, `*_market_data_writer`, and, for Kuru,
+    `kuru_historical_market_data_writer`
     (production runs these as recorders), the `market_data_archive` crate, the
     `capture_services` deployment key, and `monte-capture-<venue>` units.
     Retire "capture" entirely; it also named the research tool now called
@@ -66,7 +66,7 @@ commit messages. Use these terms; do not introduce synonyms.
 - **Partition**: a catalog day: venue, symbol, and UTC date. Use it for nothing
   else.
 - **Market directory**: the directory holding one market's segments for one
-  stream, such as `perpl/order_events/31/`, under which the date directories and
+  stream, such as `crystal/incremental/0x.../`, under which the date directories and
   segments sit. Not a partition, which is a catalog day.
   - Replaces: partition (for this directory).
 - **Stream**: one kind of data a recorder writes for an instrument. Each venue
@@ -177,7 +177,7 @@ commit messages. Use these terms; do not introduce synonyms.
   (`TSLAUSDCP`) can name a different market. Print the whole instrument ID.
   - Replaces: sub-exchange, sub-venue.
 - **Native ID**: the venue's own identifier for an instrument: a contract
-  address (Kuru, Crystal), `market_id` (Perpl), `product_id` (Coinbase),
+  address (Kuru, KURU2, Crystal), `product_id` (Coinbase),
   `coin` (Hyperliquid), `inst_id` (OKX), `pair` (Kraken), and so on. Binance,
   Bitget, Bybit, Gate, and KuCoin need two fields, `category` and the venue's
   own `symbol` (`{"category": "perp", "symbol": "BTCUSDT"}`), since each lists
@@ -304,16 +304,18 @@ Name each activity by what it does, and qualify it with **replay** or
   - Replaces: "strategy position" and `strategy_position`.
 - **Starting positions**: where a run starts, per instrument. Not part of the
   strategy config. Live, read from the account: a perpetual's position, or a
-  spot account's base balance less the venue's `target_base_quantity`. In a
-  simulation, the spec's `starting_positions`.
+  spot or outcome account's base balance less the venue's
+  `target_base_quantity`. In a simulation, the spec's `starting_positions`.
   - In code: `RuntimeBuildOptions.starting_positions`.
-- **Target base quantity**: the base balance a spot account holds when flat, set
-  as `target_base_quantity` on a spot venue (`Kuru2`, `Crystal`, `Kraken`,
-  `Extended` spot, `Okx` spot, `Binance` spot, `Bybit` spot, `Coinbase`, or
-  `Polymarket`) in `runtime.json`. Because spot accounts cannot short (sell
-  tokens they do not hold), a market maker pre-funds a neutral base-token buffer
-  to sell from; a live run starts at `base_balance - target_base_quantity` so
-  that neutral buffer counts as position `0`.
+- **Target base quantity**: the base balance a spot or fully collateralized
+  outcome account holds when flat, set as `target_base_quantity` on a spot or
+  outcome venue (`Kuru2`, `Crystal`, `Kraken`, `Extended` spot, `Okx` spot,
+  `Binance` spot, `Bybit` spot, `Coinbase`, `Polymarket`, or `Hyperliquid`
+  HIP-4 outcomes) in `runtime.json`. Because spot and outcome accounts cannot
+  short (sell tokens they do not hold), a market maker pre-funds a neutral
+  base-token buffer to sell from; a live run starts at
+  `base_balance - target_base_quantity` so that neutral buffer counts as
+  position `0`.
 - **Global position**: positions in several instruments converted into an
   equivalent position by a global position projector, which states the
   conversion explicitly.

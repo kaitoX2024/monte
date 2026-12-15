@@ -53,13 +53,16 @@ use std::collections::BTreeMap;
 ///   (only `v1_trades` carries a `timestamp`), so receive time is the only
 ///   common clock across book and trades.
 ///
+/// - **Hyperliquid HIP-4 outcomes:** `bbo` is disabled (it omits complemented
+///   dual-side liquidity), so book updates arrive only on ~540 ms `l2` images
+///   while `trades` arrive per block; deferred until multi-hour trade
+///   recordings characterize clock ordering.
+///
 /// See "Venue Time" in `docs/concepts/execution-and-simulator-semantics.md`.
 pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
     match SourceExchange::from_instrument(instrument) {
-        SourceExchange::Hyperliquid
-        | SourceExchange::Bitget
-        | SourceExchange::Bybit
-        | SourceExchange::Okx => true,
+        SourceExchange::Hyperliquid => !instrument.as_str().starts_with("HYPERLIQUID.OUTCOME."),
+        SourceExchange::Bitget | SourceExchange::Bybit | SourceExchange::Okx => true,
         SourceExchange::Binance => instrument
             .as_str()
             .split_once('.')
@@ -78,7 +81,6 @@ pub fn supports_venue_time(instrument: &InstrumentId) -> bool {
         | SourceExchange::Lighter
         | SourceExchange::Kuru
         | SourceExchange::Kuru2
-        | SourceExchange::Perpl
         | SourceExchange::Polymarket
         | SourceExchange::Qfex
         | SourceExchange::Crystal
@@ -174,6 +176,7 @@ mod tests {
             assert!(supported(instrument), "{instrument}");
         }
         for instrument in [
+            "HYPERLIQUID.OUTCOME.53892_YES",
             "BINANCE.BTCUSDT",
             // Spot, though its symbol ends in `P`.
             "BINANCE.BTCGBP",
@@ -189,7 +192,6 @@ mod tests {
             "TRAVIX.BTCUSDCP",
             "HELLOTRADE.BTCUSDCP",
             "AFPERPS.BTCUSDCP",
-            "PERPL.MONAUSDP",
             "POLYMARKET.FED-JAN-2027_YES_01234567",
             "KURU2.MONUSDC",
             "CRYSTAL.MONUSDC",

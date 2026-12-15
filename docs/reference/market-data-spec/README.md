@@ -82,7 +82,7 @@ are segmented and read. For what a strategy sees in replay and live, see
   in research.
 - **Why not exchange time:** exchange clocks lag, round to the millisecond,
   and occasionally jump. Ordering by them gives an order no live system saw.
-- **On-chain venues** (Aftermath Perps, Crystal, Kuru, KURU2, Perpl, SLIPSTREAM, UNIV3, UNIV4): a
+- **On-chain venues** (Aftermath Perps, Crystal, Kuru, KURU2, SLIPSTREAM, UNIV3, UNIV4): a
   following recorder stamps each block when it receives it, strictly
   increasing per run, and archives that on every row of the block as
   `receivedTimestampNs`. Live
@@ -115,7 +115,7 @@ nanoseconds:
 | Venue (stream) | Receive time (replay clock) | Venue time (`timestampNs` → `venue_timestamp_ns`) | Publish / message time (`eventTimestampNs`) |
 | --- | --- | --- | --- |
 | **HelloTrade** | `timestampNs` (recorder receive time) | `sourceTimestampNs` (0 when absent) | — (not archived separately) |
-| **ATLAS** — book (`order_book`) | `receivedTimestampNs` | Message `timestamp` (ms) | — (not archived separately) |
+| **ATLAS** — book (`order_book` + `bbo`) | `receivedTimestampNs` | `order_book` `timestamp` (ms) / `bbo` `T` (ms); empty unseed snapshots use `receivedTimestampNs` | — (not archived separately) |
 | **ATLAS** — trades (`trades`) | `receivedTimestampNs` | Trade `timestamp` (ms) | — (not archived separately) |
 | **Based** perp — book (`depth@0ms`) | `receivedTimestampNs` | `T` (Atlas matching-engine time; falls back to `E`; minute images use write time) | `E` (Based API publish time; `null` on minute images) |
 | **Based** perp — trades (`trade`) | `receivedTimestampNs` | `T` (Atlas trade execution time) | `E` (Based API publish time) |
@@ -152,7 +152,7 @@ nanoseconds:
 | **Databento** — events | `tsRecvNs` (Databento gateway `ts_recv`) | `tsEventNs` (`ts_event`) | `tsInDelta` (optional ns delta; not a separate epoch timestamp) |
 | **Databento** — MBO `snapshots` | `snapshotTimestampNs` (Databento gateway `ts_recv`) | `snapshotTimestampNs` | — |
 | **Pyth Pro** | `tsUpdateNs` (Pyth's channel tick time) | `tsFeedNs` (when the price was generated) | — (`tsLocalRecvNs`, the recorder's receive time, is archived for latency analysis) |
-| **On-chain** (Aftermath Perps, Crystal, Kuru, KURU2, Perpl, SLIPSTREAM, UNIV3, UNIV4) | `receivedTimestampNs` where not null, else `timestampNs` (block or Sui checkpoint time) | `timestampNs` (block or checkpoint time; `venue_timestamp_ns` is `None` on chain) | — |
+| **On-chain** (Aftermath Perps, Crystal, Kuru, KURU2, SLIPSTREAM, UNIV3, UNIV4) | `receivedTimestampNs` where not null, else `timestampNs` (block or Sui checkpoint time) | `timestampNs` (block or checkpoint time; `venue_timestamp_ns` is `None` on chain) | — |
 | **On-chain snapshot streams** | `snapshotTimestampNs` (block time) | `snapshotTimestampNs` (block time) | — |
 
 Two things the field names do not say:

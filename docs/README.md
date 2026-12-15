@@ -68,7 +68,7 @@ and process layout.
 | Crypto.com (CDC) | [✓](venues/market-data/cdc.md) |  | CEX | Spot, perpetual | Levels |
 | Extended | [✓](venues/market-data/extended.md) | [✓](venues/order-entry/extended.md) | Off-chain (Arc) | Spot, perpetual | Levels |
 | Gate | [✓](venues/market-data/gate.md) |  | CEX | Spot, perpetual | Levels |
-| Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual | Levels |
+| Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual, spot, prediction market | Levels |
 | Kraken | [✓](venues/market-data/kraken.md) | [✓](venues/order-entry/kraken.md) | CEX | Spot | Levels |
 | KuCoin | [✓](venues/market-data/kucoin.md) |  | CEX | Spot, perpetual | Levels |
 | Lighter | [✓](venues/market-data/lighter.md) | [✓](venues/order-entry/lighter.md) | Lighter | Perpetual | Levels |
@@ -86,6 +86,7 @@ and process layout.
 | Cboe EDGX | [✓](venues/market-data/edgx.md) (Databento) |  | Off-chain | US equities | Levels, order by order |
 | IEX | [✓](venues/market-data/iex.md) (Databento) |  | Off-chain | US equities | Top of book |
 | Databento blended markets (`EQUS.MINI`) | [✓](venues/market-data/databento.md) |  | Off-chain | US equities | Top of book |
+| Tardis.dev backfill (`trds` colo) | [✓](venues/market-data/tardis.md) |  | Off-chain | 13 crypto venues (spot, linear perps, prediction) | Levels (diffs + BBO) |
 | Pyth Pro (price feed) | [✓](venues/market-data/pyth.md) |  | Off-chain | Metals, FX, US equities, crypto | Top of book (aggregate, no sizes) |
 
 ## Concepts
@@ -174,6 +175,8 @@ each piece works underneath is in the internals sections below.
 - **Trade live**
   - [Running Live Strategies](operations/live-strategies.md): shadow mode,
     live mode, and pre-trade checks.
+  - [Using Testnets](operations/testnets.md): running order entry and recorders
+    against testnet/staging deployments instead of mainnet.
   - [Order Entry](venues/order-entry/README.md): how each venue's order
     entry behaves, and how to set it up.
   - [Use LiveViewer](core-workflow/live-viewer/README.md): live order-book

@@ -25,7 +25,6 @@ pub enum SourceExchange {
     Kuru2,
     Lighter,
     Okx,
-    Perpl,
     Polymarket,
     Qfex,
     Crystal,
@@ -58,7 +57,7 @@ impl SourceExchange {
     /// `SourceExchange::from_instrument(instrument).is_order_by_order()`.
     pub fn instrument_is_order_by_order(instrument: &InstrumentId) -> bool {
         match instrument.as_str().split_once('.') {
-            Some(("AFPERPS" | "KURU1" | "KURU2" | "PERPL" | "CRYSTAL", _)) => true,
+            Some(("AFPERPS" | "KURU1" | "KURU2" | "CRYSTAL", _)) => true,
             Some((venue, rest)) if is_databento_mbo_instrument(venue, rest) => true,
             _ => false,
         }
@@ -83,7 +82,6 @@ impl SourceExchange {
             Some(("KURU2", _)) => Self::Kuru2,
             Some(("LIGHTER", _)) => Self::Lighter,
             Some(("OKX", _)) => Self::Okx,
-            Some(("PERPL", _)) => Self::Perpl,
             Some(("POLYMARKET", _)) => Self::Polymarket,
             Some(("QFEX", _)) => Self::Qfex,
             Some(("CRYSTAL", _)) => Self::Crystal,
@@ -110,7 +108,6 @@ impl SourceExchange {
             Self::AftermathPerps
             | Self::Kuru
             | Self::Kuru2
-            | Self::Perpl
             | Self::Crystal
             | Self::Univ3
             | Self::Univ4
@@ -148,7 +145,6 @@ impl SourceExchange {
             Self::AftermathPerps
             | Self::Kuru
             | Self::Kuru2
-            | Self::Perpl
             | Self::Crystal
             | Self::DatabentoMbo(_) => true,
             Self::Atlas
@@ -211,7 +207,6 @@ impl SourceExchange {
             | Self::Hyperliquid
             | Self::Kuru
             | Self::Kuru2
-            | Self::Perpl
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -270,7 +265,6 @@ impl SourceExchange {
             | Self::Kucoin
             | Self::Kuru
             | Self::Kuru2
-            | Self::Perpl
             | Self::Polymarket
             | Self::Qfex
             | Self::Crystal
@@ -304,7 +298,8 @@ impl SourceExchange {
             | Self::Lighter
             | Self::Okx
             | Self::Qfex => true,
-            // Not measured yet for ATLAS or Based.
+            // ATLAS uses sequence-gated cleaning (`trades_lead_the_book_by_sequence`);
+            // Based is not measured yet.
             Self::AftermathPerps
             | Self::Atlas
             | Self::Based
@@ -315,7 +310,6 @@ impl SourceExchange {
             | Self::Kucoin
             | Self::Kuru
             | Self::Kuru2
-            | Self::Perpl
             | Self::Polymarket
             | Self::Crystal
             | Self::Travix
@@ -326,5 +320,17 @@ impl SourceExchange {
             | Self::DatabentoMbo(_)
             | Self::Other(_) => false,
         }
+    }
+
+    /// Whether a public trade may be applied to the local book only when its
+    /// source sequence (and venue timestamp, when present) proves the book has
+    /// not yet reflected it.
+    ///
+    /// Used for ATLAS, where `trades` carries `core:<seq>:<idx>` in the same
+    /// sequence space as `order_book`'s `updateId` and usually leads the 50 ms
+    /// `order_book` flush (~88–90%), but trails on fills occurring within ~5–6 ms
+    /// before a flush tick (and trails real-time `bbo` updates).
+    pub fn trades_lead_the_book_by_sequence(&self) -> bool {
+        matches!(self, Self::Atlas)
     }
 }

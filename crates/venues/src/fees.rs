@@ -11,7 +11,7 @@
 
 use crate::{
     atlas, based, binance, bitget, bybit, cdc, coinbase, crystal, extended, gate, hellotrade,
-    hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, perpl, polymarket, qfex, travix, univ3,
+    hyperliquid, kraken, kucoin, kuru, kuru2, lighter, okx, polymarket, qfex, travix, univ3,
     univ4,
 };
 use monte_execution::FeeBps;
@@ -96,9 +96,6 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // `ClearingHouse.market_params.fees_params` on Sui mainnet, 2026-12-10.
         // Priority taker fee (10 bps) applies only when `gas_price > epoch_RGP`.
         crate::aftermath_perps::definition::VENUE => bps(-0.5, 4.5),
-        // Tier 1, under $5M over 14 days (docs.perpl.xyz/exchange/fees),
-        // 2026-11.
-        perpl::definition::VENUE => bps(0.45, 3.45),
         // Tier 0, charged on every fill at execution; higher tiers are
         // rebated the next day.
         hellotrade::market::VENUE => bps(0.0, 2.0),
@@ -145,6 +142,10 @@ fn clmm_pool_fees(symbol: &str) -> Option<FeeBps> {
 /// A builder dex's perps (`XYZ.TSLAUSDCP`) pay twice the main dex's at the
 /// standard fee scale; one in growth mode pays a tenth of that, which this
 /// cannot tell, so give its fees in the simulation spec.
+/// HIP-4 outcome markets (`OUTCOME.<ID>_<SIDE>`) follow the spot tier (4/7 bps
+/// at VIP 0) on closing/settling legs (0 bps on opening/minting; deployer
+/// markets with `deployerFeeScale: "1.0"` pay 2x), so give custom fees in the
+/// simulation spec when modeling deployer markets or closing-only asymmetry.
 fn hyperliquid_fees(symbol: &str, perp: bool) -> Option<FeeBps> {
     let builder_dex = symbol.contains('.');
     match (perp, builder_dex) {
@@ -193,11 +194,12 @@ mod tests {
             ("HYPERLIQUID.BTCUSDCP", (1.5, 4.5)),
             ("HYPERLIQUID.HYPEUSDC", (4.0, 7.0)),
             ("HYPERLIQUID.XYZ.TSLAUSDCP", (3.0, 9.0)),
+            ("HYPERLIQUID.OUTCOME.53892_YES", (4.0, 7.0)),
+            ("HYPERLIQUID.OUTCOME.70373_NOP", (4.0, 7.0)),
             ("LIGHTER.BTCUSDCP", (0.4, 2.8)),
             ("KURU2.MONUSDC", (1.0, 2.0)),
             ("CRYSTAL.MONUSDC", (-0.5, 3.5)),
             ("AFPERPS.BTCUSDCP", (-0.5, 4.5)),
-            ("PERPL.MONAUSDP", (0.45, 3.45)),
             ("HELLOTRADE.BTCUSDCP", (0.0, 2.0)),
             ("QFEX.AAPLUSDP", (5.0, 10.0)),
             ("UNIV3.143.MONUSDC_3000", (-30.0, 30.0)),
