@@ -187,7 +187,9 @@ pub struct SymbolInfo {
     pub status: Option<String>,
     pub base_asset: String,
     pub quote_asset: String,
-    /// USD-M only: `PERPETUAL`, or a delivery contract's quarter.
+    /// USD-M only: `PERPETUAL` (`TRADIFI_PERPETUAL` for a perpetual on a
+    /// traditional asset such as a US equity), or a delivery contract's
+    /// quarter.
     #[serde(default)]
     pub contract_type: Option<String>,
     /// USD-M only.
@@ -252,7 +254,13 @@ pub fn resolve(
                     )
                 })?;
             if market.category == Category::Perp {
-                if info.contract_type.as_deref() != Some("PERPETUAL") {
+                // A perpetual on a traditional asset, such as a US equity, is
+                // listed as `TRADIFI_PERPETUAL`. It margins, settles, and
+                // streams like any other USD-M perpetual.
+                if !matches!(
+                    info.contract_type.as_deref(),
+                    Some("PERPETUAL" | "TRADIFI_PERPETUAL")
+                ) {
                     return Err(format!(
                         "Binance USD-M {} is a {:?} contract, not a perpetual",
                         market.symbol, info.contract_type
@@ -611,6 +619,45 @@ mod tests {
         quarterly.symbols[0].contract_type = Some("CURRENT_QUARTER".to_owned());
         let error = resolve(&[market(Category::Perp, "BTCUSDT")], &spot(), &quarterly).unwrap_err();
         assert!(error.contains("not a perpetual"), "{error}");
+    }
+
+    /// USD-M lists a perpetual on a traditional asset, such as a US equity,
+    /// as `TRADIFI_PERPETUAL`. It resolves like any other perpetual, while a
+    /// delivery contract is still refused.
+    #[test]
+    fn a_tradfi_perpetual_resolves_like_any_other_perpetual() {
+        let mut perp_info: ExchangeInfo = serde_json::from_value(json!({
+            "symbols": [{
+                "symbol": "AAPLUSDT",
+                "status": "TRADING",
+                "contractType": "TRADIFI_PERPETUAL",
+                "baseAsset": "AAPL",
+                "quoteAsset": "USDT",
+                "marginAsset": "USDT",
+                "filters": [
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"}
+                ]
+            }]
+        }))
+        .unwrap();
+        let definition = resolve(&[market(Category::Perp, "AAPLUSDT")], &spot(), &perp_info)
+            .unwrap()
+            .remove(0);
+        assert_eq!(definition.instrument, "BINANCE.AAPLUSDTP");
+        assert_eq!(definition.category, Category::Perp);
+        assert_eq!(definition.base, "AAPL");
+        assert_eq!(definition.quote, "USDT");
+        assert_eq!(definition.tick_size, "0.01");
+        assert_eq!(definition.min_notional.as_deref(), Some("5"));
+
+        for delivery in ["CURRENT_QUARTER", "NEXT_QUARTER"] {
+            perp_info.symbols[0].contract_type = Some(delivery.to_owned());
+            let error =
+                resolve(&[market(Category::Perp, "AAPLUSDT")], &spot(), &perp_info).unwrap_err();
+            assert!(error.contains("not a perpetual"), "{delivery}: {error}");
+        }
     }
 
     #[test]
