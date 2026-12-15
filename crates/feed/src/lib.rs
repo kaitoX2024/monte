@@ -300,15 +300,24 @@ impl<const IS_BUY: bool> SideBook<IS_BUY> {
         order_id: &OrderId,
         quantity: f64,
     ) -> (f64, f64) {
-        let before = self.quantity_at(price);
+        self.set_order_quantity_with_sequence(price, order_id, quantity, None)
+    }
+
+    pub(crate) fn set_order_quantity_with_sequence(
+        &mut self,
+        price: f64,
+        order_id: &OrderId,
+        quantity: f64,
+        queue_sequence: Option<u64>,
+    ) -> (f64, f64) {
         set_order_quantity(
             self.levels.levels_mut(),
             Self::SIDE,
             price,
             order_id,
             quantity,
-        );
-        (before, self.quantity_at(price))
+            queue_sequence,
+        )
     }
 
     /// The side as prices and aggregate quantities, shared rather than
@@ -923,39 +932,24 @@ impl Feed {
 
         match book_update.side {
             Side::Buy => {
-                self.buy_book.set_order_quantity(
+                self.buy_book.set_order_quantity_with_sequence(
                     book_update.price,
                     &update.order_id,
                     update.order_qty_after,
+                    update.queue_sequence,
                 );
             }
             Side::Sell => {
-                self.sell_book.set_order_quantity(
+                self.sell_book.set_order_quantity_with_sequence(
                     book_update.price,
                     &update.order_id,
                     update.order_qty_after,
+                    update.queue_sequence,
                 );
             }
         }
         if let Some(attrs) = book_update.blockchain_attrs.clone() {
             self.blockchain_attrs = Some(attrs);
-        }
-        if let Some(sequence) = update.queue_sequence {
-            let levels = match book_update.side {
-                Side::Buy => self.buy_book.levels.levels_mut(),
-                Side::Sell => self.sell_book.levels.levels_mut(),
-            };
-            if let Some(level) = levels.iter_mut().find(|l| l.price == book_update.price) {
-                level.edit_orders(|orders| {
-                    if let Some(order) = orders
-                        .iter_mut()
-                        .find(|o| o.order_id.as_ref() == Some(&update.order_id))
-                    {
-                        order.queue_sequence = Some(sequence);
-                    }
-                    sort_orders(orders);
-                });
-            }
         }
     }
 
@@ -1609,26 +1603,34 @@ fn set_order_quantity(
     price: f64,
     order_id: &OrderId,
     quantity: f64,
-) {
+    queue_sequence: Option<u64>,
+) -> (f64, f64) {
     let quantity = quantity.max(0.0);
     let level_index = match level_search(levels, side, price) {
         Ok(index) => index,
         Err(index) => {
             if quantity > 0.0 {
-                levels.insert(
-                    index,
-                    FeedBookLevel::new(price, vec![BookOrder::new(order_id.clone(), quantity)]),
-                );
+                let mut order = BookOrder::new(order_id.clone(), quantity);
+                if let Some(sequence) = queue_sequence {
+                    order.queue_sequence = Some(sequence);
+                }
+                levels.insert(index, FeedBookLevel::new(price, vec![order]));
+                return (0.0, quantity);
             }
-            return;
+            return (0.0, 0.0);
         }
     };
 
-    let remove_level = {
+    let (before, after, remove_level) = {
         let level = &mut levels[level_index];
+        let before = level.quantity();
         level.order_count = None;
-        level.edit_orders(|orders| {
-            orders.retain(|order| order.order_id.is_some());
+        let remove_level = level.edit_orders(|orders| {
+            let had_unnamed = orders.iter().any(|order| order.order_id.is_none());
+            if had_unnamed {
+                orders.retain(|order| order.order_id.is_some());
+            }
+            let mut needs_sort = had_unnamed;
             if quantity <= 0.0 {
                 orders.retain(|order| order.order_id.as_ref() != Some(order_id));
             } else if let Some(order) = orders
@@ -1636,15 +1638,32 @@ fn set_order_quantity(
                 .find(|order| order.order_id.as_ref() == Some(order_id))
             {
                 order.quantity = quantity;
+                if let Some(sequence) = queue_sequence
+                    && order.queue_sequence != Some(sequence)
+                {
+                    order.queue_sequence = Some(sequence);
+                    needs_sort = true;
+                }
             } else {
-                orders.push(BookOrder::new(order_id.clone(), quantity));
+                let mut order = BookOrder::new(order_id.clone(), quantity);
+                if let Some(sequence) = queue_sequence {
+                    order.queue_sequence = Some(sequence);
+                }
+                orders.push(order);
+                needs_sort = true;
             }
-            sort_orders(orders);
+            if needs_sort && orders.len() > 1 {
+                sort_orders(orders);
+            }
             orders.is_empty()
-        })
+        });
+        (before, level.quantity(), remove_level)
     };
     if remove_level {
         levels.remove(level_index);
+        (before, 0.0)
+    } else {
+        (before, after)
     }
 }
 

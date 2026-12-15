@@ -1316,8 +1316,10 @@ def _concatenate_csv_shards(
         writer = csv.writer(output_file, lineterminator="\n")
         for shard_path, shard_start_ns, shard_end_ns in shard_outputs:
             with shard_path.open(encoding="utf-8", newline="") as shard_file:
-                reader = csv.reader(shard_file)
-                shard_header = next(reader, None)
+                header_line = shard_file.readline()
+                if not header_line:
+                    continue
+                shard_header = next(csv.reader([header_line]), None)
                 if shard_header is None:
                     continue
                 if header is None:
@@ -1333,13 +1335,35 @@ def _concatenate_csv_shards(
                     raise ValueError(f"sampling shard {shard_path} header changed")
 
                 assert timestamp_index is not None
-                for row in reader:
-                    if not row:
+                split_limit = timestamp_index + 1
+                for raw_line in shard_file:
+                    if raw_line == "\n" or raw_line == "\r\n" or not raw_line:
                         continue
-                    timestamp = int(row[timestamp_index])
-                    if shard_start_ns <= timestamp < shard_end_ns:
-                        writer.writerow(row)
-                        rows_written += 1
+                    if '"' in raw_line:
+                        row = next(csv.reader([raw_line]), [])
+                        if not row:
+                            continue
+                        timestamp = int(row[timestamp_index])
+                        if shard_start_ns <= timestamp < shard_end_ns:
+                            writer.writerow(row)
+                            rows_written += 1
+                    else:
+                        if timestamp_index == 0:
+                            comma = raw_line.find(",")
+                            ts_text = raw_line[:comma] if comma != -1 else raw_line
+                        else:
+                            ts_text = raw_line.split(",", split_limit)[timestamp_index]
+                        timestamp = int(ts_text)
+                        if shard_start_ns <= timestamp < shard_end_ns:
+                            if raw_line.endswith("\r\n"):
+                                output_file.write(raw_line[:-2])
+                                output_file.write("\n")
+                            elif raw_line.endswith("\n"):
+                                output_file.write(raw_line)
+                            else:
+                                output_file.write(raw_line)
+                                output_file.write("\n")
+                            rows_written += 1
 
     if header is None:
         raise ValueError("remote sharded sampling produced no CSV headers")

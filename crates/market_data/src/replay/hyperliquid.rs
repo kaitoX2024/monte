@@ -139,11 +139,107 @@ pub(crate) enum HyperliquidRawEventKind {
         side: Side,
         price: f64,
         size: f64,
-        #[serde(default)]
-        hash: Option<String>,
-        #[serde(default)]
-        users: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "deserialize_opt_hex_32")]
+        hash: Option<[u8; 32]>,
+        #[serde(default, deserialize_with = "deserialize_opt_users_pair")]
+        users: Option<(Option<[u8; 20]>, Option<[u8; 20]>)>,
     },
+}
+
+fn deserialize_opt_hex_32<'de, D>(deserializer: D) -> std::result::Result<Option<[u8; 32]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptHex32Visitor;
+    impl<'de> serde::de::Visitor<'de> for OptHex32Visitor {
+        type Value = Option<[u8; 32]>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional hex string")
+        }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            struct Hex32Visitor;
+            impl serde::de::Visitor<'_> for Hex32Visitor {
+                type Value = Option<[u8; 32]>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a hex string")
+                }
+                fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                    Ok(super::parse_hex_bytes::<32>(v))
+                }
+            }
+            deserializer.deserialize_str(Hex32Visitor)
+        }
+    }
+    deserializer.deserialize_option(OptHex32Visitor)
+}
+
+#[allow(clippy::type_complexity)]
+fn deserialize_opt_users_pair<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<(Option<[u8; 20]>, Option<[u8; 20]>)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptUsersVisitor;
+    impl<'de> serde::de::Visitor<'de> for OptUsersVisitor {
+        type Value = Option<(Option<[u8; 20]>, Option<[u8; 20]>)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional sequence of user hex strings")
+        }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            struct UsersSeqVisitor;
+            impl<'de> serde::de::Visitor<'de> for UsersSeqVisitor {
+                type Value = (Option<[u8; 20]>, Option<[u8; 20]>);
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a sequence of user hex strings")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    struct Hex20(Option<[u8; 20]>);
+                    impl<'de> serde::Deserialize<'de> for Hex20 {
+                        fn deserialize<D3: serde::Deserializer<'de>>(
+                            deserializer: D3,
+                        ) -> std::result::Result<Self, D3::Error> {
+                            struct V;
+                            impl serde::de::Visitor<'_> for V {
+                                type Value = Hex20;
+                                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                                    f.write_str("a hex string")
+                                }
+                                fn visit_str<E: serde::de::Error>(
+                                    self,
+                                    v: &str,
+                                ) -> std::result::Result<Hex20, E> {
+                                    Ok(Hex20(super::parse_hex_bytes::<20>(v)))
+                                }
+                            }
+                            deserializer.deserialize_str(V)
+                        }
+                    }
+                    let first = seq.next_element::<Hex20>()?.and_then(|h| h.0);
+                    let second = seq.next_element::<Hex20>()?.and_then(|h| h.0);
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    Ok((first, second))
+                }
+            }
+            deserializer.deserialize_seq(UsersSeqVisitor).map(Some)
+        }
+    }
+    deserializer.deserialize_option(OptUsersVisitor)
 }
 
 use crate::live_publish::{LiveBookLevel, LiveMarketDataUpdate, LiveSide};
@@ -407,15 +503,8 @@ impl HyperliquidBookState {
                 hash,
                 users,
             } => {
-                let tx_hash = hash.as_deref().and_then(super::parse_hex_bytes::<32>);
-                let buyer = users
-                    .as_ref()
-                    .and_then(|u| u.first())
-                    .and_then(|s| super::parse_hex_bytes::<20>(s));
-                let seller = users
-                    .as_ref()
-                    .and_then(|u| u.get(1))
-                    .and_then(|s| super::parse_hex_bytes::<20>(s));
+                let tx_hash = hash;
+                let (buyer, seller) = users.unwrap_or((None, None));
                 Ok(vec![MarketDataUpdate::public_trade_update(
                     instrument,
                     monte_feed::PublicTradeUpdate::Hyperliquid(monte_feed::HyperliquidTradeUpdate {

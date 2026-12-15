@@ -382,32 +382,38 @@ def execute_upload_plan(
     runner = runner or _run_checked
     results: list[subprocess.CompletedProcess[str]] = []
     state_dirty = False
-    with tempfile.TemporaryDirectory(prefix="monte-upload-manifests-") as tmpdir:
-        tmp_root = Path(tmpdir)
-        for action in plan.actions:
-            if action.kind == "upload_segment":
-                results.append(
-                    runner([rclone_bin, "copyto", action.local_path, action.remote_path])
-                )
-                if upload_state is not None:
-                    upload_state.mark_uploaded(action)
-                    state_dirty = True
-                    if upload_state_path is not None:
-                        upload_state.write(upload_state_path)
-                        state_dirty = False
-            elif action.kind == "upload_manifest":
-                if action.partition is None:
-                    raise ValueError("manifest action missing partition")
-                tmp_path = resolve_contained_path(tmp_root, f"{action.partition}/manifest.json")
-                tmp_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.write_bytes(_manifest_bytes(plan.manifest_payloads[action.partition]))
-                results.append(
-                    runner([rclone_bin, "copyto", str(tmp_path), action.remote_path])
-                )
-            else:
-                raise ValueError(f"unsupported upload action {action.kind}")
-    if state_dirty and upload_state is not None and upload_state_path is not None:
-        upload_state.write(upload_state_path)
+    dirty_since_flush = 0
+    flush_interval = 64
+    try:
+        with tempfile.TemporaryDirectory(prefix="monte-upload-manifests-") as tmpdir:
+            tmp_root = Path(tmpdir)
+            for action in plan.actions:
+                if action.kind == "upload_segment":
+                    results.append(
+                        runner([rclone_bin, "copyto", action.local_path, action.remote_path])
+                    )
+                    if upload_state is not None:
+                        upload_state.mark_uploaded(action)
+                        state_dirty = True
+                        dirty_since_flush += 1
+                        if upload_state_path is not None and dirty_since_flush >= flush_interval:
+                            upload_state.write(upload_state_path)
+                            state_dirty = False
+                            dirty_since_flush = 0
+                elif action.kind == "upload_manifest":
+                    if action.partition is None:
+                        raise ValueError("manifest action missing partition")
+                    tmp_path = resolve_contained_path(tmp_root, f"{action.partition}/manifest.json")
+                    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_path.write_bytes(_manifest_bytes(plan.manifest_payloads[action.partition]))
+                    results.append(
+                        runner([rclone_bin, "copyto", str(tmp_path), action.remote_path])
+                    )
+                else:
+                    raise ValueError(f"unsupported upload action {action.kind}")
+    finally:
+        if state_dirty and upload_state is not None and upload_state_path is not None:
+            upload_state.write(upload_state_path)
     return results
 
 
