@@ -128,6 +128,40 @@ The worker signs the private WebSocket login once per connection. It sends indiv
 An x86-64 Linux harness compiled the adapter with `rustc -O` and linked workspace dev dependencies. Each sample prepared 60 prebuilt requests, including order tracking and frame encoding. Wall times use 200 samples per cancel mode. Callgrind measured 1,200 orders per mode. These measurements exclude thread handoff, socket I/O and exchange latency.
 :::
 
+::: details Bitget v3 demo latency
+
+The demo ran from an x86-64 Linux cloud VM on 2026-12-18. Orders were 0.01 ETHUSDT post-only buys priced 2.5% below the bid. All percentiles use nearest rank. These measurements include the network path to the demo exchange and can vary by host and session.
+
+**Transport comparison.** A Python harness alternated which transport went first in each of 100 paired rounds after three warm-ups. Each path placed one order, waited for both the acknowledgment and the private order update, then canceled it. The table measures elapsed milliseconds from starting the request to receiving the acknowledgment over an established connection. It excludes signing and connection setup.
+
+| Request | p50 | p90 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| WebSocket placement | 161.1 | 186.6 | 456.6 | 766.0 |
+| REST placement | 181.5 | 206.4 | 228.7 | 233.0 |
+| WebSocket cancel | 163.1 | 180.9 | 467.5 | 600.4 |
+| REST cancel | 182.4 | 212.1 | 319.5 | 393.3 |
+
+WebSocket was faster in 85 placement pairs and 84 cancel pairs. The lower median supports using WebSocket for order entry. REST had lower p99 in this run. The slowest WebSocket acknowledgments clustered in rounds 61–65, so a single run gives limited evidence about long-term tail latency.
+
+**Rust worker.** A separate harness used the dev build and connected directly to the demo WebSocket. A local REST proxy set `paptrading: 1` and substituted `unified` for the demo account's `hybrid` label during startup. The account used one-way mode and crossed margin. The dead-man switch was off. The proxy was outside the measured order path.
+
+After six warm-up rounds, 200 rounds alternated between two pipelined single cancels and one two-order batch. Each round placed two orders sequentially before canceling them. Single cancels waited for the first write to finish before sending the second, with both replies outstanding. The harness timestamped enqueue immediately before calling the worker and used its send and response timestamps. For a batch, completion means both orders have reported cancellation.
+
+| Operation and hop | Samples | p50 | p90 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Place · enqueue to send (µs) | 400 | 110.5 | 153.3 | 722.2 | 19,960.3 |
+| Place · write (µs) | 400 | 46.7 | 55.9 | 193.6 | 3,094.8 |
+| Place · write done to acceptance (ms) | 400 | 154.5 | 162.8 | 187.9 | 586.0 |
+| Single cancel · enqueue to send (µs) | 200 | 60.2 | 113.8 | 203.3 | 3,772.4 |
+| Single cancel · write (µs) | 200 | 39.1 | 51.8 | 195.9 | 6,282.9 |
+| Single cancel · write done to cancellation (ms) | 200 | 155.1 | 165.8 | 176.5 | 185.1 |
+| Batch · enqueue to send (µs) | 100 | 83.5 | 163.4 | 288.2 | 2,096.6 |
+| Batch · write (µs) | 100 | 46.8 | 58.8 | 101.4 | 114.6 |
+| Batch · write done to both cancellations (ms) | 100 | 155.0 | 164.5 | 181.4 | 370.6 |
+
+From the first enqueue to both cancellation events, two singles took 155.7 ms at p50 and 176.7 ms at p99. One batch took 155.1 ms and 181.5 ms respectively. Batching halves the frame count here, with little difference in median completion time. These trials cover resting orders only and exclude fills and strategy processing.
+:::
+
 ::: details Live checks
 - **Checked live on a test sub-account** (far-from-market orders, and 0.01 ETHUSDT taker and maker fills): the answer shapes of every request; `25204` for what does not exist, and for a cancel sent right after its placement; the `order` push before the `fill` push; the signs of taker and maker fees; a position row; a crossing `post_only` order; the dead-man switch cancelling on two contracts, and disarming.
 - **From documentation only:** liquidation markers.
