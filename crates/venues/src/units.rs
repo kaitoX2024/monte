@@ -102,6 +102,17 @@ impl DecimalStep {
         self.value
     }
 
+    /// The grid of products of two steps, such as the value of one price tick
+    /// on one size step.
+    pub(crate) fn times(&self, other: &Self) -> Result<Self, String> {
+        let scaled = self.scaled.checked_mul(other.scaled);
+        Ok(Self {
+            value: self.value * other.value,
+            decimals: self.decimals + other.decimals,
+            scaled: scaled.ok_or("decimal overflow")?,
+        })
+    }
+
     fn format_unsigned(&self, count: u128) -> String {
         match count.checked_mul(self.scaled) {
             Some(raw) => decimal_text(raw, self.decimals),

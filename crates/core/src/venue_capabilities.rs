@@ -318,6 +318,13 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             cancel_all: true,
             ..NO_ADAPTER
         },
+        // Bitget UTA v3, checked on mainnet: a cancel by `clientOid` may precede
+        // the placement's ack; no modify (`modify-order`'s partial-fill `qty` is
+        // unverified); no cancel-all (`batch-cancel` frames of up to 20 instead).
+        "BITGET" => VenueCapabilities {
+            modify: ModifySupport::Unsupported,
+            ..NO_ADAPTER
+        },
         // Established from Coinbase Advanced Trade API docs
         // (docs.cdp.coinbase.com): `POST /api/v3/brokerage/orders/batch_cancel`
         // takes exchange `order_ids`, not `client_order_id`; `orders/edit`
@@ -584,6 +591,16 @@ mod tests {
                 true,
             ),
             (
+                "BITGET",
+                true,
+                ModifySupport::Unsupported,
+                true,
+                ModifyPipelining::None,
+                false,
+                true,
+                false,
+            ),
+            (
                 "COINBASE",
                 false,
                 ModifySupport::Unsupported,
@@ -732,6 +749,8 @@ mod tests {
         assert!(venue_capabilities("LIGHTER").cancels_before_ack());
         assert!(!venue_capabilities("KRAKEN").allows_modify(true));
         assert!(venue_capabilities("KRAKEN").cancels_before_ack());
+        assert!(!venue_capabilities("BITGET").allows_modify(true));
+        assert!(venue_capabilities("BITGET").cancels_before_ack());
         assert!(venue_capabilities("HYPERLIQUID").allows_modify(true));
         assert!(venue_capabilities("HYPERLIQUID").pipelines_modifies());
         // Pipelining needs modifies.

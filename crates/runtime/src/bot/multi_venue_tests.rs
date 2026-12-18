@@ -470,3 +470,63 @@ fn venues_sharing_a_key_are_refused_only_where_their_nonces_collide() {
         "{error}"
     );
 }
+
+/// Two Bitget perpetuals of one strategy whose API keys trade `uids`, on a fake
+/// REST API that names each key's account and keeps every request line.
+fn two_bitget_venues(uids: [&'static str; 2]) -> (RuntimeConfig, Arc<Mutex<Vec<String>>>) {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let rest_url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let head = lines.map(Result::unwrap);
+            let head: Vec<_> = head.take_while(|line| !line.is_empty()).collect();
+            let second = head.join("\n").contains(": BITGET_TEST_KEY_1");
+            seen.lock().unwrap().push(head[0].clone());
+            let account = json!({"uid": uids[usize::from(second)]});
+            let body = json!({"code": "00000", "data": account}).to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
+            let _ = write!(stream, "{head}Connection: close\r\n\r\n{body}");
+        }
+    });
+    let venue = |n: usize, symbol: &str| {
+        let key = format!("BITGET_TEST_KEY_{n}");
+        // Names only these tests read.
+        unsafe { std::env::set_var(&key, &key) };
+        json!({"type": "Bitget", "instrument": format!("BITGET.{symbol}P"), "symbol": symbol,
+               "tick_size": 0.1, "leverage": 5, "set_leverage_at_startup": true,
+               "rest_url": rest_url, "api_key_env": key, "api_secret_env": key,
+               "api_passphrase_env": key})
+    };
+    let json = two_venue_config_json()
+        .replace(KURU2, "BITGET.ETHUSDTP")
+        .replace(CRYSTAL, "BITGET.BTCUSDTP")
+        .replace(r#""modify""#, r#""cancel_and_submit""#);
+    let mut config: serde_json::Value = serde_json::from_str(&json).unwrap();
+    config["venues"] = json!([venue(0, "ETHUSDT"), venue(1, "BTCUSDT")]);
+    let config = RuntimeConfig::from_json(&config.to_string());
+    (config.unwrap(), requests)
+}
+
+/// All Bitget sees is each key's account read: no leverage is set, no order
+/// cancelled, and no dead-man switch armed.
+#[test]
+fn two_bitget_venues_on_one_account_are_refused_before_either_changes_anything() {
+    let reads = ["GET /api/v3/account/settings HTTP/1.1"; 2];
+    let (config, requests) = two_bitget_venues(["shared", "shared"]);
+    let sink = RuntimePostTradeSink::disconnected();
+    let signals = monte_signals::SignalRegistry::with_builtins();
+    let error = live_runtime(&config, sink, 0, &signals, false).err();
+    let error = error.expect("refused").to_string();
+    assert!(error.contains("2 Bitget venues trade one account (shared)"));
+    assert_eq!(*requests.lock().unwrap(), reads);
+
+    let (config, requests) = two_bitget_venues(["one", "two"]);
+    refuse_shared_signers(&config).unwrap();
+    assert_eq!(*requests.lock().unwrap(), reads);
+}

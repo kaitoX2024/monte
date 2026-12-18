@@ -128,6 +128,19 @@ pub fn binance_order_rules(
     )
 }
 
+/// Bitget: whole steps of `qty_step`, at least `min_size`, and worth at least
+/// `min_notional`, matching what `recorded_size_rules` gives simulation.
+pub fn bitget_order_rules(
+    definition: &monte_venues::bitget::MarketDefinition,
+) -> Result<OrderSizeRules, String> {
+    step_order_rules(
+        "qty_step",
+        &definition.qty_step,
+        &definition.min_size,
+        &definition.min_notional,
+    )
+}
+
 /// Bybit: whole steps of `qty_step`, at least `min_order_qty`, and worth at
 /// least `min_notional`, matching what `recorded_size_rules` gives simulation.
 pub fn bybit_order_rules(
@@ -290,6 +303,24 @@ pub fn extended_order_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live Bitget sizing agrees with what simulation reads from a recording,
+    /// whose segment header holds this definition.
+    #[test]
+    fn bitget_rules_match_the_recorded_size_rules() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/market_data");
+        let recorded = monte_market_data::replay::recorded_size_rules(&root, "BITGET.BTCUSDTP");
+        let recorded = recorded.unwrap().expect("the fixture is recorded");
+        let definition = r#"{"schema_version": 1, "instrument": "BITGET.BTCUSDTP",
+            "category": "perp", "symbol": "BTCUSDT", "base": "BTC", "quote": "USDT",
+            "tick_size": "0.1", "qty_step": "0.0001", "min_size": "0.0001", "min_notional": "5"}"#;
+        let live = bitget_order_rules(&serde_json::from_str(definition).unwrap()).unwrap();
+        assert_eq!(live.size_units, Some(10_000.0));
+        assert_eq!(live.size_units, recorded.size_units);
+        assert_eq!(Some(live.min_quantity), recorded.min_quantity);
+        assert_eq!(Some(live.min_notional), recorded.min_notional);
+    }
 
     /// The KURU2 cbBTC market: 1e8 size units and a minimum of 10,000,000
     /// quote atoms at six decimals, so 10 USDC.

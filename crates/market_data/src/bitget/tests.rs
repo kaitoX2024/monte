@@ -1008,3 +1008,63 @@ fn sbe_books50_gap_keeps_books1_live_and_resubscribes_only_books50() {
     );
     runtime.block_on(server).unwrap();
 }
+
+/// A consumer that subscribed after the venue snapshot sees updates, which never
+/// seed a Bitget feed, and seeds on the minute image.
+#[test]
+fn the_minute_image_is_published_live_as_a_whole_book() {
+    let (nats_url, payloads) = crate::test_env::capturing_nats();
+    let env = [("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))];
+    with_recorder_env::<JsonValue>("bitget_minute_image_live", &[], &env, |root| {
+        let schema = include_str!("../../schemas/bitget_market_event.avsc");
+        let schema = Box::leak(Box::new(Schema::parse_str(schema).unwrap()));
+        let config = Config {
+            data_dir: root.join("bitget"),
+            spot_ws_url: "ws://127.0.0.1:1".to_owned(),
+            perp_ws_url: "ws://127.0.0.1:1".to_owned(),
+            book_channels: vec![BookChannel::Books1, BookChannel::Books50],
+            run_seconds: None,
+            segment_duration: None,
+            initial_lookback: Duration::from_secs(5),
+            avro_codec: crate::recorder_common::AvroCodecChoice::Null,
+            category: Some(Category::Perp),
+            markets: vec![MarketConfig {
+                category: Category::Perp,
+                venue_symbol: "ETHUSDT".to_owned(),
+                instrument_symbol: "ETHUSDTP".to_owned(),
+                instrument: "BITGET.ETHUSDTP".to_owned(),
+                definition_json: "{}".to_owned(),
+            }],
+        };
+        let mut app = CategoryApp::from_config(config, schema).unwrap().remove(0);
+        let recv_ns = now_timestamp_ns().unwrap();
+        let ms = recv_ns / 1_000_000;
+        for (action, seq, pseq, bid, asks) in [
+            ("snapshot", 100, 0, "1.1", json!([["1.2", "18.7"]])),
+            ("update", 101, 100, "1.0", json!([])),
+        ] {
+            let row = json!({"b": [[bid, "4.9"]], "a": asks, "seq": seq, "pseq": pseq, "ts": ms.to_string()});
+            let arg = json!({"instType": "usdt-futures", "topic": "books50", "symbol": "ETHUSDT"});
+            let frame = json!({"action": action, "arg": arg, "data": [row], "ts": ms});
+            app.handle_text(&frame.to_string(), recv_ns).unwrap();
+            app.flush_live().unwrap();
+        }
+        app.write_due_images(next_image_ns(recv_ns)).unwrap();
+        app.flush_live().unwrap();
+        app.close_writers().unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while payloads.lock().unwrap().len() < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let published = payloads.lock().unwrap();
+        let books = published.iter().map(|payload| {
+            let envelope = crate::live_consume::parse_market_data_envelope(payload);
+            let packet = envelope.unwrap().unwrap().packet.unwrap();
+            let book = packet.updates()[0].as_book_snapshot();
+            book.map(|book| (book.bids.len(), book.asks.len()))
+        });
+        let want = [Some((1, 1)), None, Some((2, 1))];
+        assert_eq!(books.collect::<Vec<_>>(), want, "snapshot, update, image");
+    });
+}

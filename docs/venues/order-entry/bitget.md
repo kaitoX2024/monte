@@ -1,0 +1,99 @@
+# Bitget Order Entry
+
+Bitget USDT-settled linear perpetuals traded from a unified trading account (UTA) over the v3 private websocket, with signed REST for startup checks, the watchdog's reads, recovery, and sweeps.
+
+| | |
+| --- | --- |
+| **Products & IDs** | USDT-settled linear perpetuals only (`BITGET.ETHUSDTP`, Bitget symbol `ETHUSDT`, category `USDT-FUTURES`); spot is refused |
+| **Transport** | Private WS v3 (`wss://ws.bitget.com/v3/ws/private`, `bitget-oe` worker) + signed REST v3 (`https://api.bitget.com`) |
+| **Auth & gas** | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` (HMAC-SHA256 + Base64) · no gas |
+| **Order types** | `gtc`, `post_only`, `ioc` (market orders and `Ioc` + `post_only` refused locally; `post_only` not required) |
+| **Client order IDs** | Yes (`clientOid`, at most 29 ASCII characters; pre-ack cancels supported) |
+| **Native modify** | No (Quoters use `cancel_and_submit`, `cancel_then_submit`, or `submit_then_cancel`) |
+| **Fills & fees** | `order` and `fill` WS channels, deduplicated by `execId`; fees reported per fill (fee config keys refused) |
+| **Position & margin** | Unified account, `one_way_mode`, `crossed` margin, `leverage` required |
+| **Startup** | Cancels own contract over REST; an order resting on any other market (any `USDT-FUTURES` symbol or `SPOT`) stops startup before anything changes |
+| **Shutdown** | WS `batch-cancel` by `clientOid` in chunks of 20, then a REST sweep (`shutdown_grace_secs`: `10` s) |
+| **Dead-man switch** | Account-wide `countdown-cancel-all` (30 s, refreshed every 15 s); `required` by default |
+| **Reconnect & recovery** | Reconnects, REST `cancel-symbol-order` + `unfilled-orders` sweep, settles via `order-info` + `fills`, verifies position, re-arms dead-man switch |
+| **Market data** | [Bitget Market Data](../market-data/bitget.md) |
+
+::: warning Watch out
+- **One account per strategy:** startup locks both the hashed API key and the account `uid`, and refuses an account that is not unified, `hedge_mode`, isolated margin, and any order resting on another market. Two venues of one strategy whose keys trade one account are refused before either is built.
+- **The dead-man switch is account-wide:** when it expires, `countdown-cancel-all` cancels every open order of the account, on every symbol. Startup fails if it cannot be armed (`dead_man_switch: "off"` never arms it, with a warning). Bitget enables it per account; ask Bitget to before trading live.
+:::
+
+Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.md) · Comparison: [Order Entry](README.md#comparison).
+
+## Orders
+
+| Aspect | Behavior |
+| --- | --- |
+| **Order of requests** | Cancels first, then position-reducing placements, then openings; at most **64** await answers at once |
+| **Pre-ack cancels** | A cancel before the placement is written removes it locally. One that overtakes the placement is refused `25204` ("Order does not exist") and sent again once, after the placement's answer |
+| **Batching** | Placements one per frame; cancels in `batch-cancel` frames of up to **20** while the `batch_cancel_per_sec` cap allows, otherwise one `cancel-order` frame each |
+| **`batch-cancel` answers** | A line an order: `0`, or a code such as `25204` for one already gone. An `error` frame naming the request (as mainnet answers orders all gone) has each of its orders cancelled again on its own |
+| **Rate cap** | Optional `orders_per_second` over any rolling second; 30% of it is kept for cancels and position-reducing placements |
+| **Acceptance** | A `gtc` order is accepted on its `trade` answer; `post_only` and `ioc` orders wait for their `order` push, so a crossing `post_only` order is rejected (`PostOnlyWouldCross`) without a spurious `Accepted` |
+| **Grids** | Prices are multiples of the contract's tick; sizes multiples of `qty_step`, at least `min_size`, and worth at least `min_notional`. Anything else is refused, never rounded |
+
+## Fills and Fees
+
+- An order ends once Bitget reports it `filled` or `cancelled` on the `order` channel **and** the fills counted on the `fill` channel, in either order, add up to its `cumExecQty` exactly; more fills than that are fatal.
+- **Fees:** `feeDetail[].fee` in the quote coin, positive when paid and negative for a maker rebate, the sign of Monte's `fee_quote`. A fee in another coin is fatal. A fill without its `feeDetail` is never booked at zero: its order stays open while REST `fills` is read again (up to 15 s), and a fill REST also returns without its fee is fatal.
+
+## Startup and Shutdown
+
+Startup, before any order:
+
+1. Claims exclusive locks on the hashed API key and the account `uid`.
+2. Checks, changing nothing: the account's modes (`GET /api/v3/account/settings`), the contract and tick (`GET /api/v3/market/instruments`), and every open order of `USDT-FUTURES` and `SPOT`, page by page (`GET /api/v3/trade/unfilled-orders`).
+3. Sets the contract's leverage if asked to and it differs, and reads it back.
+4. Cancels the contract's own resting orders over REST (`cancel-batch`, then `cancel-order` for any a batch refused) and lists them again until none remain; each round has 30 s.
+5. Reads the starting position. A row missing its `symbol`, `total`, or a `posSide` of `long`/`short` is an error, never flat.
+6. Opens the private WS, logs in, subscribes to `order` and `fill` (`instType: "UTA"`), and arms the dead-man switch.
+
+Started while the Bitget recorder is already running, the strategy gets level updates first, which never seed a Bitget feed, and quotes from the recorder's next minute book image, up to 60 s later: until then its status line ends `waiting_for_feeds=[BITGET.ETHUSDTP]`.
+
+A graceful shutdown cancels over the WS, waits up to 2 s for the answers, and sweeps over REST; a fatal error sweeps at once. A sweep runs `cancel-symbol-order`, then lists `unfilled-orders` and cancels what is left until none remain. Only a sweep that confirmed no orders rest disarms the dead-man switch.
+
+## Failures and Recovery
+
+| Condition | Severity | Behavior |
+| --- | --- | --- |
+| **Rate limits** (`429`, `25004`, `40500`, `30006`, `30007`) | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff; REST sweeps back off within their deadline |
+| **Unknown outcome** (`40010`, `40725`, `45001`, `25000`, `25001`, `40910`, `40015`) | Recoverable | The request may or may not have run: the order is read back |
+| **Lost WS, or no `"pong"` 10 s after a `"ping"`** | Recoverable | Rejects unsent requests as `NotSent`, reconnects, sweeps, settles every order from `order-info` + `fills`, verifies the position, and re-arms the dead-man switch |
+| **Unanswered request or missing push** (5 s for an answer, 2 s for a push) | Recoverable | The watchdog reads the order, backing off 250 ms to 2 s; still unresolved after 15 s, recovery |
+| **`25204` for an order just sent** | Recoverable | Not believed for 5 s after the placement was sent; then recovery, which calls an order never accepted not sent and an accepted one fatal |
+| **Failed dead-man switch refresh** | Recoverable | Triggers recovery; fatal if the switch cannot be armed again |
+| **Liquidation or ADL, a foreign market, or an unknown `clientOid`** | Fatal | Sweep and stop |
+| **Overfill, position mismatch, or recovery timeout** | Fatal | Sweep and stop |
+
+Every 23 h the private WS is replaced before Bitget's 24 h limit: the new connection logs in and subscribes while the old one keeps trading, both are read, and orders move once nothing is outstanding (at the latest after 23 h 30 min, through recovery).
+
+## Configuration
+
+```json
+{
+  "strategy_id": "Strategy:bitget_eth_perp",
+  "venue": {"type": "Bitget", "instrument": "BITGET.ETHUSDTP", "symbol": "ETHUSDT", "tick_size": 0.01, "leverage": 5}
+}
+```
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `instrument`, `symbol`, `tick_size`, `leverage` | required | `tick_size` is a whole multiple of the contract's tick, `leverage` a whole number ≥ 1 |
+| `set_leverage_at_startup` | `false` | Set `leverage` at startup when the account has another (needs the key's account-management permission), instead of refusing to start |
+| `dead_man_switch` | `"required"` | `"required"` or `"off"` |
+| `batch_cancel_per_sec` | `5` | `batch-cancel` frames a second at most; mainnet reported a `rateLimit.limit` of `30` on their answers |
+| `orders_per_second` | *(none)* | `2..=600`; set it to the account's real limit, never lower as a throttle |
+| `rest_url`, `websocket_url` | mainnet | HTTPS and WSS (plain only to a loopback host), never with user info |
+| `api_key_env`, `api_secret_env`, `api_passphrase_env` | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | Env vars in `--secrets-env`; the key needs trade permission |
+| `shutdown_grace_secs` | `10` | Seconds to wait for shutdown cancels |
+| `max_order_quantity`, `max_order_quote_notional` | *(none)* | Per-order caps |
+
+::: details How each value was established
+- **Checked live on a test sub-account** (far-from-market orders, and 0.01 ETHUSDT taker and maker fills): the answer shapes of every request; `25204` for what does not exist, and for a cancel sent right after its placement; the `order` push before the `fill` push; the signs of taker and maker fees; a position row; a crossing `post_only` order; the dead-man switch cancelling on two contracts, and disarming.
+- **From documentation only:** liquidation markers.
+:::
