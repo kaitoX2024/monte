@@ -37,6 +37,7 @@ use futures_util::future::{Fuse, FusedFuture};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use monte_core::InstrumentId;
+use monte_core::endpoint_url::{EndpointTransport, check_endpoint_url};
 use monte_execution::{ExecutionError, RejectReason};
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -47,6 +48,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 const VENUE: &str = "Bitget";
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 /// The account-wide dead-man switch's countdown.
 const DEAD_MAN_SWITCH_SECS: u64 = 30;
@@ -194,6 +196,7 @@ fn start(
     commands: mpsc::Receiver<WorkerCommand>,
     output: WorkerOutput,
 ) -> Result<(MarketDefinition, Session), String> {
+    check_endpoint_url(&config.network.ws_url, EndpointTransport::WebSocket)?;
     if !config.dead_man_switch {
         eprintln!("{VENUE}: WARNING: dead-man switch is off; a dead process leaves its orders");
     }
@@ -258,7 +261,12 @@ impl Conn {
     }
 
     async fn ping(&mut self, timeout: Duration) -> Result<(), String> {
-        send_text(&mut self.socket, "ping").await?;
+        within(
+            WRITE_TIMEOUT,
+            "Bitget ping",
+            send_text(&mut self.socket, "ping"),
+        )
+        .await?;
         self.pong_by.get_or_insert(Instant::now() + timeout);
         Ok(())
     }
@@ -373,6 +381,9 @@ impl Session {
         };
         // Disarmed only once Bitget lists no order on the contract.
         match self.sweep(Instant::now() + self.limits.settle).await {
+            Ok(()) if self.config.dead_man_switch && self.orders.has_unconfirmed_placement() => {
+                eprintln!("{VENUE} unconfirmed placement, leaving the dead-man switch armed");
+            }
             Ok(()) if self.config.dead_man_switch => {
                 self.finish_refresh().await;
                 if let Err(error) = self.rest.countdown_cancel_all(0).await {
@@ -385,7 +396,7 @@ impl Session {
         if failed {
             drain_commands_after_fatal(&mut self.commands, &self.output).await;
         } else {
-            let _ = self.live.socket.close(None).await;
+            let _ = tokio::time::timeout(WRITE_TIMEOUT, self.live.socket.close(None)).await;
         }
     }
 
@@ -402,12 +413,12 @@ impl Session {
             timer
         });
         loop {
-            self.flush().await?;
-            let orders = &self.orders;
-            self.untimed.settle(&self.output, |id| orders.is_queued(id));
             if let Some(reason) = self.orders.needs_recovery.take() {
                 return Err(disconnected(reason));
             }
+            self.flush().await?;
+            let orders = &self.orders;
+            self.untimed.settle(&self.output, |id| orders.is_queued(id));
             self.start_reads();
             let now = Instant::now();
             let pace = if self.orders.has_queued_work() {
@@ -510,7 +521,8 @@ impl Session {
             Rotation::Ready(conn) if self.orders.is_quiescent() && self.reads.is_empty() => {
                 // Subscribed since before, it hears all the old one would.
                 std::mem::swap(conn, &mut self.live);
-                let _ = conn.socket.send(Message::Close(None)).await;
+                let _ = tokio::time::timeout(WRITE_TIMEOUT, conn.socket.send(Message::Close(None)))
+                    .await;
                 eprintln!("{VENUE} websocket rotated to a new connection");
                 self.rotation = Rotation::Waiting(now);
             }
@@ -555,9 +567,7 @@ impl Session {
                     self.orders.build_submit(opening, now)
                 }
                 ready => {
-                    let batch = ready >= 2
-                        && !self.orders.next_cancel_is_single()
-                        && self.pacer.take_batch(clock);
+                    let batch = ready >= 2 && self.pacer.take_batch(clock);
                     self.orders.build_cancel(if batch { ready } else { 1 }, now)
                 }
             };
@@ -572,7 +582,8 @@ impl Session {
 
     async fn send(&mut self, frame: Frame) -> Result<(), SessionEnd> {
         let start = now_timestamp_ns();
-        let result = send_text(&mut self.live.socket, frame.text).await;
+        let write = send_text(&mut self.live.socket, frame.text);
+        let result = within(WRITE_TIMEOUT, "Bitget order write", write).await;
         let done = result.is_ok().then(now_timestamp_ns);
         self.untimed.sent(&self.output, &frame.ids, start, done);
         result.map_err(|error| disconnected(format!("{VENUE} send failed: {error}")))

@@ -128,6 +128,8 @@ pub(super) struct Order {
     placing: bool,
     acked_at_ms: Option<u64>,
     accepted: bool,
+    /// An IOC or fully filled order still needs its terminal order update.
+    awaiting_end_ms: Option<u64>,
     cancel: Cancel,
     /// The order manager holds the order cancelling.
     om_cancel_pending: bool,
@@ -272,12 +274,19 @@ impl BitgetOrders {
             .is_some_and(|order| order.unsent() || (order.cancel.untimed && order.cancel_ready()))
     }
 
+    /// A placement may still reach the book after an empty REST sweep.
+    pub(super) fn has_unconfirmed_placement(&self) -> bool {
+        self.open_orders()
+            .any(|(_, order)| !order.unsent() && !order.accepted)
+    }
+
     /// Nothing is pending: the session may move to a new connection.
     pub(crate) fn is_quiescent(&self) -> bool {
         let is_quiet = |order: &Order| {
             !order.cancelling()
                 && !order.placing
                 && (order.accepted || order.acked_at_ms.is_none())
+                && order.awaiting_end_ms.is_none()
                 && order.ending.is_none()
                 && order.unpriced.is_empty()
                 && !order.watch.in_flight
@@ -346,6 +355,7 @@ impl BitgetOrders {
             placing: false,
             acked_at_ms: None,
             accepted: false,
+            awaiting_end_ms: None,
             cancel: Cancel::default(),
             om_cancel_pending: false,
             om_pending_fill_ms: None,
@@ -403,13 +413,13 @@ impl BitgetOrders {
     }
 
     pub(crate) fn ready_cancels(&self) -> usize {
-        self.queued_cancel_orders().count()
-    }
-
-    /// Whether the next ready cancel must go on its own (its batch failed).
-    pub(crate) fn next_cancel_is_single(&self) -> bool {
-        let next = self.queued_cancel_orders().next();
-        next.is_some_and(|order| order.cancel.single)
+        // A refused batch retries individually, even behind fresh cancels.
+        let mut ready = self.queued_cancel_orders();
+        match ready.next() {
+            None => 0,
+            Some(order) if order.cancel.single => 1,
+            Some(_) => 1 + ready.take_while(|order| !order.cancel.single).count(),
+        }
     }
 
     /// The oldest queued placement that reduces the position.
@@ -502,7 +512,7 @@ impl BitgetOrders {
                 self.requeue_cancel(&cloid, false);
             }
         }
-        std::iter::from_fn(|| self.build_cancel(MAX_BATCH_CANCEL, now)).collect()
+        std::iter::from_fn(|| self.build_cancel(self.ready_cancels(), now)).collect()
     }
 
     /// A lost connection: refuse what was not written, and leave the rest to

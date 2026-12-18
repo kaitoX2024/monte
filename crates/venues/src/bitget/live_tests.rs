@@ -447,12 +447,15 @@ fn startup_refuses_an_unfit_account_before_changing_anything() {
         ("leverage", "/symbolConfigList/0/leverage", "10"),
         ("USDT-FUTURES", "/symbolConfigList/0/leverage", "10"),
         ("SPOT", "/symbolConfigList/0/leverage", "10"),
+        ("MARGIN", "/symbolConfigList/0/leverage", "10"),
+        ("COIN-FUTURES", "/symbolConfigList/0/leverage", "10"),
+        ("USDC-FUTURES", "/symbolConfigList/0/leverage", "10"),
     ] {
         let fake = Fake::start(|state| {
             *state.settings.pointer_mut(setting).unwrap() = json!(value);
             state.page_size = 30;
             state.rest_elsewhere(FUTURES, SYMBOL, 100);
-            if [FUTURES, "SPOT"].contains(&why) {
+            if [FUTURES, "SPOT", "MARGIN", "COIN-FUTURES", "USDC-FUTURES"].contains(&why) {
                 state.rest_elsewhere(why, "BTCUSDT", 1);
             }
         });
@@ -468,6 +471,73 @@ fn startup_refuses_an_unfit_account_before_changing_anything() {
     let fake = Fake::start(|_| {});
     let uid = fetch_bitget_account_uid(&fake.network, &BitgetCredentials::default());
     assert_eq!((uid.as_deref(), fake.state().calls.len()), (Ok("uid-1"), 1));
+}
+
+#[test]
+fn direct_callers_cannot_bypass_endpoint_checks() {
+    let bad = "http://example.com";
+    assert!(BitgetRest::new(bad, BitgetCredentials::default()).is_err());
+    let fake = Fake::start(|_| {});
+    let start = Live::start(&fake, |config, _| {
+        config.network.ws_url = "ws://example.com".into()
+    });
+    assert!(start.err().unwrap().contains("wss://"));
+    assert!(fake.state().calls.is_empty());
+}
+
+#[test]
+fn an_empty_page_with_a_cursor_does_not_end_the_scan() {
+    let fake = Fake::start(|_| {});
+    let route = "trade/unfilled-orders";
+    fake.answer(route, 200, "00000", json!({"list": [], "cursor": "1"}));
+    fake.answer(
+        route,
+        200,
+        "00000",
+        json!({"list": [{"symbol": "BTCUSDT", "orderId": "a"}]}),
+    );
+    let error = Live::start(&fake, |_, _| {}).err().unwrap();
+    assert!(error.contains("BTCUSDT"), "{error}");
+}
+
+#[test]
+fn malformed_rest_pages_cannot_confirm_an_empty_account() {
+    for route in ["trade/unfilled-orders", "position/current-position"] {
+        let fake = Fake::start(|_| {});
+        fake.answer(route, 200, "00000", json!({}));
+        let error = Live::start(&fake, |_, _| {}).err().unwrap();
+        assert!(error.contains("missing list"), "{error}");
+    }
+    let fake = Fake::start(|_| {});
+    for _ in 0..2 {
+        fake.answer(
+            "trade/unfilled-orders",
+            200,
+            "00000",
+            json!({
+                "list": [{"symbol": SYMBOL, "orderId": "a"}], "cursor": "same"
+            }),
+        );
+    }
+    let error = Live::start(&fake, |_, _| {}).err().unwrap();
+    assert!(error.contains("repeated a page cursor"), "{error}");
+}
+
+#[test]
+fn empty_sweep_does_not_disarm_while_a_placement_can_still_land() {
+    let fake = Fake::start(|state| state.mute.push((1, "place-order")));
+    let mut live = Live::on(&fake);
+    live.submit("a", 1000.0);
+    fake.wait("placement", |state| state.sent(1, "place-order") > 0);
+    fake.push(1, "order", order("someone-else", "live", "0", 0));
+    live.fails("did not place");
+    drop(live);
+    assert!(!fake.calls(CANCEL_ALL).is_empty());
+    assert!(
+        fake.calls(COUNTDOWN)
+            .iter()
+            .all(|body| body["countdown"] != "0")
+    );
 }
 
 #[test]
@@ -558,6 +628,16 @@ fn a_lost_connection_is_swept_settled_and_armed_again() {
         assert!(fake.is_clear(), "{trouble}");
         live.healthy();
     }
+}
+
+#[test]
+fn recovery_deadline_bounds_a_hung_order_read() {
+    let fake = Fake::start(|_| {});
+    let mut live = Live::on(&fake);
+    live.place("a");
+    fake.answer("trade/order-info", 0, "", Value::Null);
+    fake.close(1);
+    live.fails("recovery deadline exceeded");
 }
 
 /// Arming the switch again, safe to run twice, is also retried when an answer is

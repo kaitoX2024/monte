@@ -49,7 +49,7 @@ impl WalletSnapshot {
                 .filter(|value| value.is_finite() && *value >= 0.0)
         };
         self.deposit_value = match self.balances.as_slice() {
-            [collateral, position]
+            [collateral, .., position]
                 if collateral.kind == "deposited collateral" && position.kind == "position" =>
             {
                 Some(DepositValue {
@@ -630,6 +630,26 @@ mod tests {
         let value = snapshot.deposit_value.unwrap();
         assert_eq!(value.currency, "USDC");
         assert_eq!(value.amount, Some(125.0));
+    }
+
+    #[test]
+    fn bitget_equity_and_optional_base_do_not_change_collateral_value() {
+        let mut snapshot = wallet(true);
+        snapshot.balances[0].asset = "USDT".into();
+        for (asset, kind) in [("USD", "account equity"), ("ETH", "deposited")] {
+            snapshot.balances.insert(
+                1,
+                WalletBalance {
+                    asset: asset.into(),
+                    amount: "10".into(),
+                    kind: kind.into(),
+                },
+            );
+            snapshot.value_deposits(None, 2000);
+            let value = snapshot.deposit_value.as_ref().unwrap();
+            assert_eq!(value.currency, "USDT");
+            assert_eq!(value.amount, Some(125.0));
+        }
     }
 
     /// A Bitget account is read over Bitget's REST API alone, so `--live`

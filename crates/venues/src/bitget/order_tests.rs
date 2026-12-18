@@ -2,7 +2,7 @@
 //! `monte_execution::OrderManager`: every event must be a valid transition.
 
 use super::MarketDefinition;
-use super::orders::{BitgetOrders, MAX_BATCH_CANCEL, MAX_IN_FLIGHT, Now, OrderRead};
+use super::orders::{BitgetOrders, MAX_IN_FLIGHT, Now, OrderRead};
 use super::units::OrderUnits;
 use monte_actors::OrderIntent;
 use monte_core::{ActorId, InstrumentId, InternalOrderId, Side};
@@ -197,10 +197,9 @@ impl Harness {
     fn flush(&mut self) -> Vec<Value> {
         let now = self.now();
         let next = || {
-            let single = self.orders.next_cancel_is_single();
             let frame = match self.orders.ready_cancels() {
                 0 => self.orders.build_submit(true, now)?,
-                2.. if !single => self.orders.build_cancel(MAX_BATCH_CANCEL, now)?,
+                n @ 2.. => self.orders.build_cancel(n, now)?,
                 _ => self.orders.build_cancel(1, now)?,
             };
             Some(serde_json::from_str(&frame.text).unwrap())
@@ -325,6 +324,17 @@ macro_rules! scenarios {
 }
 
 scenarios! {
+    quantity_and_order_count_limits_have_specific_rejections: "
+        gtc; refuse 25208 = rejected InvalidSize
+        gtc; refuse 25211 = rejected NoFreeSlot";
+
+    missing_terminal_push_is_read_after_acceptance: "
+        ioc; send; fill e1 0.01 0.01 = *
+        tick 2000; due; read cancelled 0.01 3 = expired; ack
+        gtc; ack = accepted; tick 8000; quiet
+        fill e2 0.02 0.01 = *
+        tick 1000; quiet; tick 1000; due; read filled 0.02 4; ended";
+
     /// A maker rebate is negative in `feeDetail` and stays negative.
     a_gtc_order_fills_at_a_rebate_and_cancels: "
         gtc; send; ack = accepted
@@ -404,6 +414,14 @@ scenarios! {
         fill e1 0.02 0.0123; ended; position 2
         gtc; ack = accepted
         fill e2 0.01 none; books e2 0.01 none; read live 0 1 ! without its feeDetail";
+
+    a_placement_lookup_does_not_duplicate_a_newer_cancel: "
+        gtc; send; refuse 40010; cancel; send; due; read live 0 1 = accepted; idle
+        tick 5000; due; read live 0 1; send; ack; order cancelled 0 2 = cancelled";
+
+    a_placement_lookup_waits_for_an_acknowledged_cancels_push: "
+        gtc; send; refuse 40010; cancel; send; ack; due; read live 0 1 = accepted; idle
+        tick 2000; due; read live 0 1; send; ack; order cancelled 0 2 = cancelled";
 
     /// Nor does that read repeat a cancel whose answer is still awaited.
     a_fee_read_back_repeats_no_cancel: "
@@ -539,6 +557,24 @@ fn a_batch_cancel_is_read_order_by_order() {
             assert!(h.orders.take_due_reads(h.now(), 4).contains(&left_out));
         }
     }
+}
+
+#[test]
+fn push_before_lost_ack_frees_capacity_and_mixed_retries_stay_single() {
+    let mut h = Harness::new();
+    let ids = [(); 3].map(|()| {
+        h.run("gtc; send; order live 0 1 = accepted");
+        assert!(h.orders.in_flight.is_empty());
+        h.id.clone()
+    });
+    h.cancel(&ids[0]);
+    h.cancel(&ids[1]);
+    let batch = h.flush().remove(0);
+    h.cancel(&ids[2]);
+    h.recv(&answer(&batch, "40017")).unwrap();
+    let frames = h.flush();
+    assert_eq!(frames.len(), 3);
+    assert!(frames.iter().all(|frame| frame["topic"] == "cancel-order"));
 }
 
 #[test]

@@ -2,6 +2,8 @@
 
 Bitget USDT-settled linear perpetuals traded from a unified trading account (UTA) over the v3 private websocket, with signed REST for startup checks, the watchdog's reads, recovery, and sweeps.
 
+## At a Glance
+
 | | |
 | --- | --- |
 | **Products & IDs** | USDT-settled linear perpetuals only (`BITGET.ETHUSDTP`, Bitget symbol `ETHUSDT`, category `USDT-FUTURES`); spot is refused |
@@ -12,7 +14,7 @@ Bitget USDT-settled linear perpetuals traded from a unified trading account (UTA
 | **Native modify** | No (Quoters use `cancel_and_submit`, `cancel_then_submit`, or `submit_then_cancel`) |
 | **Fills & fees** | `order` and `fill` WS channels, deduplicated by `execId`; fees reported per fill (fee config keys refused) |
 | **Position & margin** | Unified account, `one_way_mode`, `crossed` margin, `leverage` required |
-| **Startup** | Cancels own contract over REST; an order resting on any other market (any `USDT-FUTURES` symbol or `SPOT`) stops startup before anything changes |
+| **Startup** | Cancels own contract over REST; an order resting on any other market stops startup before anything changes |
 | **Shutdown** | WS `batch-cancel` by `clientOid` in chunks of 20, then a REST sweep (`shutdown_grace_secs`: `10` s) |
 | **Dead-man switch** | Account-wide `countdown-cancel-all` (30 s, refreshed every 15 s); `required` by default |
 | **Reconnect & recovery** | Reconnects, REST `cancel-symbol-order` + `unfilled-orders` sweep, settles via `order-info` + `fills`, verifies position, re-arms dead-man switch |
@@ -42,12 +44,18 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 - An order ends once Bitget reports it `filled` or `cancelled` on the `order` channel **and** the fills counted on the `fill` channel, in either order, add up to its `cumExecQty` exactly; more fills than that are fatal.
 - **Fees:** `feeDetail[].fee` in the quote coin, positive when paid and negative for a maker rebate, the sign of Monte's `fee_quote`. A fee in another coin is fatal. A fill without its `feeDetail` is never booked at zero: its order stays open while REST `fills` is read again (up to 15 s), and a fill REST also returns without its fee is fatal.
 
+## Position and Margin
+
+The starting position comes from `GET /api/v3/position/current-position`. The worker counts `long` as positive and `short` as negative, in base units. After a reconnect it checks the account position against the starting position plus signed fills.
+
+The unified account must use one-way position mode and crossed margin. Startup checks the configured leverage for this contract. Only `set_leverage_at_startup: true` allows the worker to change it.
+
 ## Startup and Shutdown
 
 Startup, before any order:
 
 1. Claims exclusive locks on the hashed API key and the account `uid`.
-2. Checks, changing nothing: the account's modes (`GET /api/v3/account/settings`), the contract and tick (`GET /api/v3/market/instruments`), and every open order of `USDT-FUTURES` and `SPOT`, page by page (`GET /api/v3/trade/unfilled-orders`).
+2. Checks, changing nothing: the account's modes (`GET /api/v3/account/settings`), the contract and tick (`GET /api/v3/market/instruments`), and every open order across `USDT-FUTURES`, `COIN-FUTURES`, `USDC-FUTURES`, `SPOT`, and `MARGIN`, page by page (`GET /api/v3/trade/unfilled-orders`).
 3. Sets the contract's leverage if asked to and it differs, and reads it back.
 4. Cancels the contract's own resting orders over REST (`cancel-batch`, then `cancel-order` for any a batch refused) and lists them again until none remain; each round has 30 s.
 5. Reads the starting position. A row missing its `symbol`, `total`, or a `posSide` of `long`/`short` is an error, never flat.
@@ -55,7 +63,7 @@ Startup, before any order:
 
 Started while the Bitget recorder is already running, the strategy gets level updates first, which never seed a Bitget feed, and quotes from the recorder's next minute book image, up to 60 s later: until then its status line ends `waiting_for_feeds=[BITGET.ETHUSDTP]`.
 
-A graceful shutdown cancels over the WS, waits up to 2 s for the answers, and sweeps over REST; a fatal error sweeps at once. A sweep runs `cancel-symbol-order`, then lists `unfilled-orders` and cancels what is left until none remain. Only a sweep that confirmed no orders rest disarms the dead-man switch.
+A graceful shutdown cancels over the WS, waits up to 2 s for the answers, and sweeps over REST; a fatal error sweeps at once. A sweep runs `cancel-symbol-order`, then lists `unfilled-orders` and cancels what is left until none remain. The worker disarms the dead-man switch only after an empty sweep and with no unconfirmed placements.
 
 ## Failures and Recovery
 
@@ -74,12 +82,16 @@ Every 23 h the private WS is replaced before Bitget's 24 h limit: the new connec
 
 ## Configuration
 
+Example `runtime.json` for an ETH perpetual
+
 ```json
 {
   "strategy_id": "Strategy:bitget_eth_perp",
   "venue": {"type": "Bitget", "instrument": "BITGET.ETHUSDTP", "symbol": "ETHUSDT", "tick_size": 0.01, "leverage": 5}
 }
 ```
+
+### Config fields
 
 | Field | Default | Notes |
 | --- | --- | --- |
@@ -93,7 +105,30 @@ Every 23 h the private WS is replaced before Bitget's 24 h limit: the new connec
 | `shutdown_grace_secs` | `10` | Seconds to wait for shutdown cancels |
 | `max_order_quantity`, `max_order_quote_notional` | *(none)* | Per-order caps |
 
-::: details How each value was established
+### Secrets (`secrets.env`)
+
+| Required variable | Purpose | Config override |
+| --- | --- | --- |
+| `BITGET_API_KEY` | Identifies the trading key | `api_key_env` |
+| `BITGET_API_SECRET` | Signs REST requests and WebSocket login | `api_secret_env` |
+| `BITGET_API_PASSPHRASE` | Authenticates the key | `api_passphrase_env` |
+
+## Implementation Notes
+
+The worker signs the private WebSocket login once per connection. It sends individual placements and groups eligible cancels to reduce frame overhead. Signed REST handles account checks, reconciliation and sweeps. The GET, POST and login signature tests match the [Bitget Python SDK](https://github.com/BitgetLimited/v3-bitget-api-sdk/blob/9e6ee012ded8f4430ad44243e33829f571b1adb5/bitget-python-sdk-api/bitget/utils.py).
+
+::: details Local request preparation
+
+| Operation | Median µs per order | Callgrind Ir per order |
+| --- | ---: | ---: |
+| Post-only placement | 3.9 | 12,265 |
+| Single cancel | 0.75 | 5,379 |
+| Cancel in a batch of 20 | 0.33 | 2,173 |
+
+An x86-64 Linux harness compiled the adapter with `rustc -O` and linked workspace dev dependencies. Each sample prepared 60 prebuilt requests, including order tracking and frame encoding. Wall times use 200 samples per cancel mode. Callgrind measured 1,200 orders per mode. These measurements exclude thread handoff, socket I/O and exchange latency.
+:::
+
+::: details Live checks
 - **Checked live on a test sub-account** (far-from-market orders, and 0.01 ETHUSDT taker and maker fills): the answer shapes of every request; `25204` for what does not exist, and for a cancel sent right after its placement; the `order` push before the `fill` push; the signs of taker and maker fees; a position row; a crossing `post_only` order; the dead-man switch cancelling on two contracts, and disarming.
 - **From documentation only:** liquidation markers.
 :::

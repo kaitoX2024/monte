@@ -169,7 +169,8 @@ fn classify((code, msg): (&str, &str)) -> RejectReason {
     match (code_kind(code), code) {
         (CodeKind::NotFound, _) => RejectReason::OrderNotLive(text),
         (CodeKind::RateLimited, _) => RejectReason::RateLimited(text),
-        (_, "25207" | "25610" | "25611") => RejectReason::InvalidSize(text),
+        (_, "25211") => RejectReason::NoFreeSlot(text),
+        (_, "25207" | "25208" | "25610" | "25611") => RejectReason::InvalidSize(text),
         (_, "25244") => RejectReason::InvalidPrice(text),
         (_, "43027" | "45110") => RejectReason::BelowMinimumValue(text),
         (_, "40017" | "40034" | "25200" | "41101") => RejectReason::InvalidOrder(text),
@@ -303,7 +304,10 @@ impl BitgetOrders {
         let Some(order) = self.orders.get_mut(cloid) else {
             return;
         };
-        order.placing = false;
+        let pending_answer = std::mem::take(&mut order.placing);
+        if order.tif == Tif::Ioc || order.filled_steps == order.quantity_steps {
+            order.awaiting_end_ms.get_or_insert(self.now.mono_ms);
+        }
         if !std::mem::replace(&mut order.accepted, true) {
             let venue_order_id = order.order_id.as_deref().unwrap_or(cloid);
             self.events.push(at.event(OrderEvent::Accepted {
@@ -312,6 +316,9 @@ impl BitgetOrders {
                 venue_order_id: VenueOrderId::from(venue_order_id),
                 transaction_hash: None,
             }));
+        }
+        if pending_answer {
+            self.forget_requests(cloid, true, false);
         }
         self.retry_deferred_cancel(cloid);
     }
@@ -362,7 +369,6 @@ impl BitgetOrders {
             // decides. `CancelRejected` would return the manager's
             // `PendingSubmitAndCancel` to `PendingSubmit`, so it is not sent.
             CodeKind::NotFound | CodeKind::Unknown => {
-                cancel.state = CancelState::Acked(self.now.mono_ms);
                 order.watch.look_up(self.now, true);
             }
             // In `PendingFill` the manager cannot cancel again: retry it here.
@@ -434,7 +440,9 @@ impl BitgetOrders {
         }
         if active {
             order.reported_steps = order.reported_steps.max(filled);
-            let recancel = origin == Origin::Rest && std::mem::take(&mut order.watch.doubtful);
+            let recancel = origin == Origin::Rest
+                && std::mem::take(&mut order.watch.doubtful)
+                && !order.cancelling();
             self.accept(cloid, created);
             if recancel {
                 self.requeue_cancel(cloid, false);
@@ -568,7 +576,8 @@ impl BitgetOrders {
             };
             let recancel = past(order.cancel.retry_due_ms, 0);
             let unpriced_ms = order.unpriced.first().map(|fill| fill.2);
-            let unpushed = !order.accepted && past(order.acked_at_ms, PUSH_TIMEOUT_MS);
+            let unpushed = (!order.accepted && past(order.acked_at_ms, PUSH_TIMEOUT_MS))
+                || (order.ending.is_none() && past(order.awaiting_end_ms, PUSH_TIMEOUT_MS));
             let doubtful = placement_lost || cancel_lost || cancel_silent || unpushed;
             let missing = order.reported_steps > order.counted_steps();
             let wanted = doubtful
@@ -590,6 +599,10 @@ impl BitgetOrders {
             }
             let clocks = [watch.since_ms, order.om_pending_fill_ms, unpriced_ms];
             let stuck = clocks.into_iter().any(|since| past(since, ESCALATE_MS));
+            if cancel_lost || cancel_silent {
+                // Only an outstanding request blocks a retry on REST confirmation.
+                order.cancel.state = CancelState::None;
+            }
             if placement_lost || cancel_lost {
                 self.forget_requests(cloid, placement_lost, cancel_lost);
             }

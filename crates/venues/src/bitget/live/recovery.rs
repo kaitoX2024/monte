@@ -16,7 +16,7 @@ use crate::live_session::{
 use futures_util::stream::FuturesUnordered;
 use monte_execution::ExecutionError;
 use std::time::Duration;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// How long a shutdown gives its websocket cancels before sweeping.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
@@ -54,6 +54,15 @@ impl Session {
         self.reject_ready_commands()?;
 
         let deadline = Instant::now() + self.limits.settle;
+        timeout_at(deadline, self.reconcile(deadline))
+            .await
+            .map_err(|_| give_up("recovery deadline exceeded".to_owned()))??;
+        self.reject_ready_commands()?;
+        eprintln!("{VENUE} recovered");
+        Ok(())
+    }
+
+    async fn reconcile(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
         self.sweep(deadline).await.map_err(give_up)?;
         self.settle_tracked(deadline).await?;
         self.confirm_position(deadline).await?;
@@ -63,8 +72,6 @@ impl Session {
             let armed = with_backoff(deadline, true, arm).await;
             armed.map_err(|error| give_up(format!("dead-man switch: {}", error.text)))?;
         }
-        self.reject_ready_commands()?;
-        eprintln!("{VENUE} recovered");
         Ok(())
     }
 
@@ -156,7 +163,7 @@ impl Session {
         loop {
             self.reject_ready_commands()?;
             let read = self.rest.position_steps(&units).await;
-            let late = Instant::now() >= deadline;
+            let late = Instant::now() + self.limits.poll >= deadline;
             let expected = self.orders.position_steps;
             let text = |steps| units.steps_to_base(steps).to_string();
             if position_confirmed(VENUE, read, expected, late, text).map_err(fatal)? {

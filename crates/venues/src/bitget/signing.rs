@@ -68,6 +68,8 @@ impl BitgetCredentials {
 mod tests {
     use super::*;
 
+    /// Cross-checked all three signatures against BitgetLimited/v3-bitget-api-sdk
+    /// at 9e6ee012, Python bitget.utils.sign(pre_hash(...), secret).
     /// Vectors computed with `openssl dgst -sha256 -hmac "$secret" -binary`.
     #[test]
     fn signatures_match_openssl_and_debug_prints_no_secret() {

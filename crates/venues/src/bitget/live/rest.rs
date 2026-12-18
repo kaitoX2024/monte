@@ -11,6 +11,7 @@ use super::super::signing::BitgetCredentials;
 use super::super::units::OrderUnits;
 use crate::resting_at_startup::{RestingAtStartup, RestingOrders};
 use crate::worker::now_timestamp_ns;
+use monte_core::endpoint_url::{EndpointTransport, check_endpoint_url};
 use monte_execution::ExecutionError;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -58,7 +59,9 @@ fn if_any<T: Default>(answer: Result<T, RestError>) -> Result<T, RestError> {
 /// `data`'s rows: an array, or an object's `list`; none for `null`.
 fn rows(mut data: Value) -> Result<Vec<Value>, RestError> {
     let list = match &mut data {
-        Value::Object(page) => page.remove("list").unwrap_or_default(),
+        Value::Object(page) => page
+            .remove("list")
+            .ok_or_else(|| invalid("Bitget page missing list".to_owned()))?,
         other => other.take(),
     };
     match list {
@@ -116,7 +119,12 @@ pub(crate) struct BitgetRest {
 
 impl BitgetRest {
     pub(crate) fn new(base_url: &str, credentials: BitgetCredentials) -> Result<Self, String> {
-        let http = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build();
+        check_endpoint_url(base_url, EndpointTransport::Http)?;
+        let http = reqwest::Client::builder()
+            // Redirects can forward the custom ACCESS-* authentication headers.
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(REQUEST_TIMEOUT)
+            .build();
         Ok(Self {
             http: http.map_err(|error| format!("cannot build the Bitget HTTP client: {error}"))?,
             base_url: base_url.trim_end_matches('/').into(),
@@ -149,7 +157,10 @@ impl BitgetRest {
         let mut answer: Value = serde_json::from_str(&text).unwrap_or_default();
         let code = scalar(&answer, "code").unwrap_or_default();
         if code == "00000" && status.is_success() {
-            return Ok(answer["data"].take());
+            return answer
+                .get_mut("data")
+                .map(Value::take)
+                .ok_or_else(|| invalid(format!("Bitget {what} response missing data")));
         }
         let kind = match &*code {
             _ if status == StatusCode::TOO_MANY_REQUESTS => CodeKind::RateLimited,
@@ -176,7 +187,9 @@ impl BitgetRest {
             let page = self.get(&format!("{path}&limit=100{cursor}")).await?;
             let next = scalar(&page, "cursor").map(|next| format!("&cursor={next}"));
             let page = rows(page)?;
-            let next = next.filter(|next| !page.is_empty() && *next != cursor);
+            if next.as_ref() == Some(&cursor) {
+                return Err(invalid(format!("{path} repeated a page cursor")));
+            }
             listed.extend(page);
             match next {
                 Some(next) => cursor = next,
@@ -199,13 +212,15 @@ impl BitgetRest {
     }
 
     /// The account's open orders on `symbol`, and why it may not trade if it
-    /// rests one on another perpetual or on spot.
+    /// rests one on any other market.
     pub(super) async fn scan_open_orders(
         &self,
         symbol: &str,
     ) -> Result<(Vec<Value>, Option<String>), String> {
         let mut open = self.open_orders(CATEGORY, None).await?;
-        open.extend(self.open_orders("SPOT", None).await?);
+        for category in ["SPOT", "MARGIN", "COIN-FUTURES", "USDC-FUTURES"] {
+            open.extend(self.open_orders(category, None).await?);
+        }
         let is_own = |order: &Value| order["category"] == CATEGORY && order["symbol"] == symbol;
         let (own, other): (Vec<_>, Vec<_>) = open.into_iter().partition(is_own);
         let foreign = other.first();
