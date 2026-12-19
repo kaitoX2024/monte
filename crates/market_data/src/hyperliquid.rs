@@ -1,4 +1,4 @@
-use crate::background_avro_writer::BackgroundAvroWriter;
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, LiveMarketDataUpdate,
@@ -200,7 +200,7 @@ impl App {
 
     /// Forget the lost connection's books: an empty, untimed `l2Book`, published
     /// at once, for each coin, and no `l2` diff until the new `l2` snapshot.
-    fn forget_books(&mut self) -> Result<()> {
+    fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
         let now_ns = now_timestamp_ns()?;
         for market in self.markets.values_mut() {
             market.l2_book = None;
@@ -214,7 +214,8 @@ impl App {
                 },
             })?;
         }
-        self.flush_live()
+        self.flush_live()?;
+        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
     }
 
     async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>

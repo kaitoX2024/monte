@@ -21,7 +21,7 @@ mod sbe;
 #[cfg(test)]
 mod tests;
 
-use crate::background_avro_writer::BackgroundAvroWriter;
+use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
 use crate::level_events::ArchivedTradeSide;
 use crate::live_publish::{
@@ -267,7 +267,7 @@ impl CategoryApp {
 
     /// Forget the lost connection's books: an empty `Snapshot`, published at
     /// once, for each market that had one, until the new connection seeds it.
-    fn forget_books(&mut self) -> Result<()> {
+    fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
         self.resubscribe.clear();
         let now_ns = now_timestamp_ns()?;
         for market in self.markets.values_mut() {
@@ -275,7 +275,8 @@ impl CategoryApp {
             let cleared = market.book.invalidate_all();
             market.emit_merged_update(cleared, false, now_ns, None, now_ns, None)?;
         }
-        self.flush_live()
+        self.flush_live()?;
+        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
     }
 
     async fn subscribe<S>(&self, ws: &mut S, symbols: &[String]) -> Result<()>

@@ -14,7 +14,8 @@
 //! A recorder that loses its connection reconnects in process instead of
 //! exiting: see [`record_connections`].
 
-use crate::recorder_common::ShutdownSignal;
+use crate::background_avro_writer::WriterQueue;
+use crate::recorder_common::{ShutdownSignal, now_timestamp_ns};
 use futures_util::{FutureExt, Stream, StreamExt};
 use std::{
     fmt, io,
@@ -523,7 +524,7 @@ pub(crate) async fn record_connections<A, S, C, Connect, Record, Forget>(
 where
     Connect: AsyncFnMut(&mut A) -> anyhow::Result<C>,
     Record: AsyncFnMut(&mut A, C, &mut S, Session<'_>) -> anyhow::Result<()>,
-    Forget: FnMut(&mut A) -> anyhow::Result<()>,
+    Forget: FnMut(&mut A) -> anyhow::Result<Vec<WriterQueue>>,
 {
     let mut shutdown = ShutdownSignal::new()?;
     let mut reconnects = Reconnects::from_env()?;
@@ -543,10 +544,24 @@ where
         };
         // Even the last allowed connection may have seeded fresh books.
         // A zero limit preserves the legacy exit without a marker.
-        if reconnects.limit > 0 && is_lost(&error) {
-            forget_books(app)?;
+        if reconnects.limit == 0 || !is_lost(&error) {
+            return Err(error);
         }
+        let writers = forget_books(app)?;
         let mut delay = reconnects.next_delay(error, health.healthy)?;
+        // Keep one timer across attempts. Rotation must neither cancel an
+        // in-flight handshake nor restart the delay after a failed attempt.
+        let rotation = async {
+            let mut tick = skip_interval(Duration::from_millis(if cfg!(test) { 100 } else { 1_000 }));
+            loop {
+                tick.tick().await;
+                let now_ns = now_timestamp_ns()?;
+                for writer in &writers {
+                    writer.close_expired(now_ns)?;
+                }
+            }
+        };
+        tokio::pin!(rotation);
         connection = loop {
             let attempt = async {
                 tokio::time::sleep(delay).await;
@@ -557,6 +572,7 @@ where
                 biased;
                 () = shutdown.recv() => return Ok(()),
                 () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
+                result = &mut rotation => return result,
                 attempt = attempt => match attempt {
                     Ok(Ok(connection)) => break connection,
                     Ok(Err(error)) => error,
@@ -818,7 +834,7 @@ mod tests {
                 counts[1] += 1;
                 Err(lost("closed"))
             },
-            |_: &mut [usize; 2]| Ok(()),
+            |_: &mut [usize; 2]| Ok(Vec::new()),
         );
         let run = record_connections(run_seconds, &mut counts, (), steps);
         let ended = tokio::time::timeout(RECONNECT_TIMEOUT / 2, run).await;

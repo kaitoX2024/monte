@@ -84,7 +84,8 @@ Binance, Bitget, Gate, Hyperliquid, and KuCoin recover a lost connection
 - **No stale book:** each market gets an empty book record at the loss; only
   the new connection's own snapshots (on Binance diff depth, a new REST
   snapshot) seed it again. It subscribes every market, hot-added ones included.
-- **Whole segments:** the open 15-minute segments keep being written.
+- **Whole segments:** a reconnect keeps the current 15-minute segment open.
+  Rotation and writer error checks continue during backoff and connection attempts.
 - **Backoff:** 250 ms, 500 ms, 1 s, 2 s, 5 s, then 10 s between reconnects in a
   row, starting over after a connection that carried market data (books, book
   changes, tops of book or trades) for 30 s; pings, acknowledgements and empty

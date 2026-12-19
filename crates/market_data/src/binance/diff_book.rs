@@ -28,6 +28,7 @@ use super::{
     BinanceCategory, BinanceEvent, BinancePayload, BookStream, CategoryApp, VENUE, WsDepth,
     levels_from_ws,
 };
+use crate::background_avro_writer::WriterQueue;
 use crate::level_events::{Level, LevelChange};
 use crate::recorder_common::{next_image_ns, now_timestamp_ns, timestamp_ms_to_ns};
 use anyhow::Result;
@@ -414,7 +415,7 @@ impl CategoryApp {
 
     /// Forget the lost connection's books: an empty `Snapshot`, published at
     /// once, for each market, until the new connection seeds it.
-    pub(super) fn forget_books(&mut self) -> Result<()> {
+    pub(super) fn forget_books(&mut self) -> Result<Vec<WriterQueue>> {
         let received_timestamp_ns = now_timestamp_ns()?;
         for (symbol, market) in &mut self.markets {
             if let Some(diff_book) = self.diff_books.get_mut(symbol) {
@@ -430,7 +431,8 @@ impl CategoryApp {
                 Vec::new(),
             ))?;
         }
-        self.flush_live()
+        self.flush_live()?;
+        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
     }
 
     /// Retry depth-snapshot fetches whose backoff has elapsed.
