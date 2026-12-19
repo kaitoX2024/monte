@@ -186,7 +186,12 @@ Rows without a venue time keep the clock moving rather than jumping it:
 - **A row has no venue time when its `timestampNs` equals its receive time**,
   which is what a recorder writes when the venue sent none, as on its own
   minute book images.
-- **Such an update takes the venue time of the update before it** on its
+- **An untimed empty book that marks a lost feed clears liquidity at receive
+  time.** Backdating the loss would remove liquidity from earlier simulated
+  orders. The simulator treats an untimed empty snapshot as a loss unless
+  it is explicitly tagged as a recorder image. Nonempty minute images and
+  tagged recorder images follow the rule below.
+- **Other untimed updates take the venue time of the update before them** on their
   instrument: a minute image shows the book as of the update before it.
   Before an instrument's first venue time it takes that one, or its receive
   time if earlier. An instrument with no venue time at all stays on receive
