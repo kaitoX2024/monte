@@ -414,24 +414,34 @@ pub(crate) fn assert_idle_unhealthy(
     }
 }
 
-/// Each row of the one segment under `dir`, as its event type and, for a
-/// whole book, its bid prices: `"Snapshot [100.0, 99.0]"`. Asserts that the
-/// recorder wrote one segment, its rows numbered and received in order.
-pub(crate) fn one_segment_books(dir: &Path) -> Vec<String> {
-    let files = segment_files(dir);
-    assert_eq!(files.len(), 1, "one segment: {files:?}");
+/// Read reconnect rows in order across normal UTC rotation boundaries.
+/// A reconnect must never produce two files for the same occupied window.
+pub(crate) fn reconnect_books(dir: &Path) -> Vec<String> {
+    let duration_ns = crate::recorder_common::parse_segment_duration_env()
+        .unwrap()
+        .map(|duration| i64::try_from(duration.as_nanos()).unwrap());
+    let mut previous_end = None;
     let (mut last, mut rows) = ((i64::MIN, i64::MIN), Vec::new());
     let price = |level: &JsonValue| level["price"].as_f64();
-    for row in segment_reader(&files[0]) {
-        let row: JsonValue = apache_avro::from_value(&row.unwrap()).unwrap();
-        let number = row["sequenceNumber"].as_i64().unwrap();
-        let received = row["receivedTimestampNs"].as_i64().unwrap();
-        assert!(number >= last.0 && received >= last.1, "{row}");
-        last = (number, received);
-        let levels = row["payload"]["bids"].as_array().cloned();
-        let bids: Vec<f64> = levels.iter().flatten().filter_map(price).collect();
-        rows.push(format!("{} {bids:?}", row["eventType"].as_str().unwrap()));
+    for file in segment_files(dir) {
+        let mut file_end = None;
+        for row in segment_reader(&file) {
+            let row: JsonValue = apache_avro::from_value(&row.unwrap()).unwrap();
+            let number = row["sequenceNumber"].as_i64().unwrap();
+            let received = row["receivedTimestampNs"].as_i64().unwrap();
+            let end = crate::avro_files::live_segment_end_for(received, duration_ns);
+            assert_eq!(*file_end.get_or_insert(end), end, "multiple windows in {file:?}");
+            assert!(number >= last.0 && received >= last.1, "{row}");
+            last = (number, received);
+            let levels = row["payload"]["bids"].as_array().cloned();
+            let bids: Vec<f64> = levels.iter().flatten().filter_map(price).collect();
+            rows.push(format!("{} {bids:?}", row["eventType"].as_str().unwrap()));
+        }
+        assert!(file_end.is_some(), "empty segment: {file:?}");
+        assert_ne!(previous_end, file_end, "split window at {file:?}");
+        previous_end = file_end;
     }
+    assert!(!rows.is_empty(), "no recorded rows under {dir:?}");
     rows
 }
 

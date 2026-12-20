@@ -4,7 +4,7 @@
 use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, one_segment_books, pinging_socket,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books, pinging_socket,
     reconnecting_socket, replay_recent, run_until_done, scripted_socket, segment_definition,
     segment_files, serve_json, silent_socket, whole_books, with_recorder_env,
 };
@@ -396,7 +396,7 @@ fn record_from(
     ended.unwrap()
 }
 
-/// A closed, then a dropped connection are recovered into the one open segment, each loss
+/// A closed, then a dropped connection are recovered without splitting a window, each loss
 /// unseeding the book: the new diffs, even one continuing the old book, wait for a new REST
 /// snapshot. Then the recorder gives up on a venue that is down. Pings, acknowledgements and
 /// trade frames with no trades do not make a USD-M or Spot SBE connection healthy.
@@ -444,7 +444,7 @@ fn lost_connections_reconnect_in_process() {
     let sockets = ("perp", ("ws://unused", usdm.url.as_str()));
     let result = record_from(&runtime, sockets, &vars, |root| {
         assert_eq!(fetches.load(Ordering::SeqCst), 2, "a snapshot each");
-        let rows = one_segment_books(&root.join("market_data/binance/usdm/events/BTCUSDT"));
+        let rows = reconnect_books(&root.join("market_data/binance/usdm/events/BTCUSDT"));
         let first = ["Snapshot [100.0, 99.0]", "L2Update []", "Snapshot []"];
         let second = ["Snapshot [150.0]", "L2Update []", "Snapshot []"];
         assert_eq!(rows, [first, second].concat());

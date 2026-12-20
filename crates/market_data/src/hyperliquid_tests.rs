@@ -2,7 +2,7 @@ use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::test_env::{
     Hangup, Pace, assert_gave_up, assert_idle_unhealthy, captured_envelopes, capturing_nats,
-    frames, one_segment_books, reconnecting_socket, replay_recent, run_until_done, scripted_socket,
+    frames, reconnect_books, reconnecting_socket, replay_recent, run_until_done, scripted_socket,
     segment_files, serve_json, whole_books, write_recorded_instruments,
 };
 use std::path::Path;
@@ -149,7 +149,7 @@ fn reconnect_records_overlapping_trades_once_live_and_in_replay() {
     );
 }
 
-/// An expired connection is recovered into the one open segment, its book unseeded. Its `bbo`
+/// An expired connection is recovered without splitting a window, its book unseeded. Its `bbo`
 /// (venue time +2000 ms) is newer than the next one's first book (+1999 ms), a snapshot or a
 /// `bbo`; either way, live and in replay, the new book holds none of the old: neither the old
 /// top over the new snapshot, nor the new `bbo` dropped as stale. Losing it too gives up.
@@ -166,7 +166,10 @@ fn lost_connections_reconnect_in_process() {
         let own = [("HYPERLIQUID_WS_URL", Some(ws_url))];
         let (vars, mut ended) = ([&own[..], vars].concat(), None);
         with_recorder_env(&runtime, "hl_reconnect", &["xyz:ANT"], &vars, |root| {
-            ended = Some(run_until_done(&runtime, run_from_env));
+            // Exclude time spent waiting for other tests to release the environment lock.
+            let started = std::time::Instant::now();
+            let result = run_until_done(&runtime, run_from_env);
+            ended = Some((result, started.elapsed()));
             check(root);
         });
         ended.unwrap()
@@ -203,8 +206,8 @@ fn lost_connections_reconnect_in_process() {
         let (nats_url, payloads) = capturing_nats();
         let limit = (RECONNECT_LIMIT_ENV, Some("1"));
         let vars = [limit, ("MARKET_DATA_NATS_URL", Some(nats_url.as_str()))];
-        let result = record(&socket.url, &vars, &mut |root| {
-            let archived = one_segment_books(&root.join(EVENTS));
+        let (result, _) = record(&socket.url, &vars, &mut |root| {
+            let archived = reconnect_books(&root.join(EVENTS));
             assert_eq!(archived, rows, "{bbo_first}");
             let replayed = replay_recent(&root.join("market_data"), INSTRUMENT).unwrap();
             assert_eq!(whole_books(&replayed), books, "{bbo_first}: replay");
@@ -224,7 +227,7 @@ fn lost_connections_reconnect_in_process() {
     let idle = (3, Hangup::Away, "closed by the venue");
     let controls = vec![vec![], control, fast, general];
     assert_idle_unhealthy(&runtime, idle, controls, |url| {
-        record(url, &[(RECONNECT_LIMIT_ENV, Some("1"))], &mut |_| {})
+        record(url, &[(RECONNECT_LIMIT_ENV, Some("1"))], &mut |_| {}).0
     });
 
     let book = frames([ant_book(now_ms, &["101.5"], &["102.0"])]);
@@ -232,13 +235,12 @@ fn lost_connections_reconnect_in_process() {
     let socket = runtime.block_on(reconnecting_socket(3, Pace::Now, scripts));
     let limit = (RECONNECT_LIMIT_ENV, Some("1000"));
     let vars = [limit, ("RUN_SECONDS", Some("1"))];
-    let started = std::time::Instant::now();
-    let result = record(&socket.url, &vars, &mut |root| {
-        let rows = one_segment_books(&root.join(EVENTS));
+    let (result, elapsed) = record(&socket.url, &vars, &mut |root| {
+        let rows = reconnect_books(&root.join(EVENTS));
         assert_eq!(rows, ["L2Book [101.5]", "L2Book []"]);
     });
     result.expect("stopped, not failed");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(elapsed < Duration::from_secs(5), "shutdown took {elapsed:?}");
     assert_eq!(socket.connections.load(Ordering::SeqCst), 1);
 }
 

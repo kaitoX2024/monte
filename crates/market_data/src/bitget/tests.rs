@@ -4,7 +4,7 @@ use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::replay::HistoricalMarketDataReader;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, one_segment_books,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books,
     reconnecting_socket, run_until_done, scripted_socket, segment_definition, segment_files,
     serve_json, with_recorder_env,
 };
@@ -122,7 +122,7 @@ fn a_close_frame_ends_the_recorder() {
     );
 }
 
-/// A closed, then a reset connection are recovered into the one open segment, each loss
+/// A closed, then a reset connection are recovered without splitting a window, each loss
 /// unseeding the book until a new snapshot; then the recorder gives up on a venue that is down.
 /// Acknowledgements, pongs, pings and empty trade batches do not make a connection healthy.
 #[test]
@@ -168,7 +168,7 @@ fn lost_connections_reconnect_in_process() {
     let scripts = vec![(first, Hangup::Away), (second, Hangup::Drop)];
     let socket = runtime.block_on(reconnecting_socket(1, Pace::Now, scripts));
     let result = record(&socket.url, "3", &mut |root| {
-        let rows = one_segment_books(&root.join("market_data/bitget/spot/events/BTCUSDT"));
+        let rows = reconnect_books(&root.join("market_data/bitget/spot/events/BTCUSDT"));
         let first = ["Snapshot [50000.0]", "L2Update []", "Snapshot []"];
         let second = ["Snapshot [51000.0]", "L2Update []", "Snapshot []"];
         assert_eq!(rows, [first, second].concat());
