@@ -5,12 +5,14 @@
 //! behind a named order. See
 //! `docs/concepts/simulator-fill-model/level-venues.md`.
 
-use super::{CrossedRealLiquidity, LevelKey};
+use super::{CrossedRealLiquidity, LevelKey, side_rank};
 use crate::util::QTY_EPSILON;
 use monte_core::{Side, Timestamp};
 use monte_engine::{BookSnapshot, SourceExchange};
-use monte_feed::{BookUpdate, CrossingEvidence, FeedBookLevel, evidence_crosses_itself};
-use std::{collections::BTreeMap, ops::Bound};
+use monte_feed::{BookUpdate, CrossingEvidence, FeedBookLevel};
+use monte_feed::{evidence_crosses_itself, set_sorted_levels};
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::{Bound, Range, RangeBounds};
 
 /// How the simulator places an order of ours in a level's queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,7 +390,7 @@ impl LevelQueuePosition {
 #[derive(Clone, Debug)]
 pub(super) struct LevelBook {
     feed: LevelFeed,
-    quantities: BTreeMap<LevelKey, f64>,
+    quantities: LevelMap,
     /// On a venue that sends images, each side's deepest price in the last
     /// one, or `None` for a side it showed empty. A price beyond it is out of
     /// view, not empty. A venue that sends changes has no such edge but the
@@ -422,7 +424,7 @@ impl LevelBook {
     pub(super) fn new(feed: LevelFeed) -> Self {
         Self {
             feed,
-            quantities: BTreeMap::new(),
+            quantities: LevelMap::default(),
             deepest_bid: None,
             deepest_ask: None,
             best_bid_bound: None,
@@ -440,7 +442,7 @@ impl LevelBook {
     }
 
     pub(super) fn apply_image(&mut self, snapshot: &BookSnapshot) {
-        let mut shown = BTreeMap::new();
+        let mut shown = LevelMap::default();
         let deepest_bid = insert_side(&mut shown, Side::Buy, &snapshot.bids);
         let deepest_ask = insert_side(&mut shown, Side::Sell, &snapshot.asks);
         // An image reaches only so deep, so a price past its edge is out of
@@ -451,6 +453,8 @@ impl LevelBook {
         let images = self.feed.images;
         let past_the_edge =
             move |key: &LevelKey| images && !image_reaches(*key, deepest_bid, deepest_ask);
+        let covered = [(Side::Buy, deepest_bid), (Side::Sell, deepest_ask)]
+            .map(|(side, deepest)| (side, covered_prices(side, deepest.filter(|_| images))));
         if self.feed.book_lead_ns > 0 {
             // Only a level the image covers can have dropped, and each of
             // them once: a price new to the image had nothing to lose.
@@ -466,70 +470,24 @@ impl LevelBook {
                     snapshot.timestamp,
                     key,
                     remaining(held, traded).unwrap_or(0.0),
-                    shown.get(&key).copied().unwrap_or(0.0),
+                    shown.get(&key).unwrap_or(0.0),
                 );
             };
-            if images {
-                for side in [Side::Buy, Side::Sell] {
-                    let deepest = match side {
-                        Side::Buy => deepest_bid,
-                        Side::Sell => deepest_ask,
-                    };
-                    for (&key, &qty) in self.quantities.range(covered_side_range(side, deepest)) {
-                        record_covered_drop(key, qty);
-                    }
-                }
-            } else {
-                for (&key, &qty) in &self.quantities {
+            for (side, prices) in covered {
+                for (key, qty) in self.quantities.range(side, prices) {
                     record_covered_drop(key, qty);
                 }
             }
         }
-        if !images {
-            self.quantities = shown;
-        } else if self.quantities.len() <= shown.len().saturating_mul(2) {
-            if let Some(deepest) = deepest_bid {
-                for (&key, &qty) in self.quantities.range(LevelKey::range(
-                    Side::Buy,
-                    (Bound::Unbounded, Bound::Excluded(deepest)),
-                )) {
-                    shown.insert(key, qty);
-                }
-            }
-            if let Some(deepest) = deepest_ask {
-                for (&key, &qty) in self.quantities.range(LevelKey::range(
-                    Side::Sell,
-                    (Bound::Excluded(deepest), Bound::Unbounded),
-                )) {
-                    shown.insert(key, qty);
-                }
-            }
-            self.quantities = shown;
-        } else {
-            let covered = covered_keys(&self.quantities, Some((deepest_bid, deepest_ask)));
-            for key in &covered {
-                self.quantities.remove(key);
-            }
-            self.quantities.extend(&shown);
+        for (side, prices) in covered {
+            self.quantities.clear(side, prices);
+            let levels = std::mem::take(&mut shown.sides[usize::from(side_rank(side))]);
+            self.quantities.set_all(side, &mut levels.into());
         }
         self.deepest_bid = deepest_bid;
         self.deepest_ask = deepest_ask;
-        self.best_bid_bound = self
-            .quantities
-            .range(LevelKey::range(
-                Side::Buy,
-                (Bound::Unbounded, Bound::Unbounded),
-            ))
-            .next_back()
-            .map(|(k, _)| k.price());
-        self.best_ask_bound = self
-            .quantities
-            .range(LevelKey::range(
-                Side::Sell,
-                (Bound::Unbounded, Bound::Unbounded),
-            ))
-            .next()
-            .map(|(k, _)| k.price());
+        self.best_bid_bound = self.quantities.best(Side::Buy);
+        self.best_ask_bound = self.quantities.best(Side::Sell);
         if !self.traded.is_empty() {
             if images {
                 self.traded.retain(|key, _| past_the_edge(key));
@@ -541,7 +499,7 @@ impl LevelBook {
         }
         let quantities = &self.quantities;
         self.aggressed.retain(|key, aggressed| {
-            *aggressed = aggressed.min(quantities.get(key).copied().unwrap_or(0.0));
+            *aggressed = aggressed.min(quantities.get(key).unwrap_or(0.0));
             *aggressed > QTY_EPSILON
         });
         self.debug_check_bounds();
@@ -558,35 +516,21 @@ impl LevelBook {
         // edge past which a level is out of view.
         self.feed.images = false;
         self.expire(timestamp);
+        let mut batches = [(); 2].map(|()| Vec::with_capacity(changes.len()));
         for change in changes {
             let key = LevelKey::new(change.side, change.price);
+            let batch = &mut batches[usize::from(key.side)];
+            batch.push((best_first(change.side, key.price), change.qty_after));
             if self.feed.book_lead_ns > 0 {
                 self.record_drop(timestamp, key, change.qty_after);
+                // The next drop may be read from the level this change sets.
+                self.quantities.set_all(change.side, batch);
             }
             if !self.traded.is_empty() {
                 self.traded.remove(&key);
                 if self.traded.is_empty() {
                     self.earliest_traded_ts = None;
                 }
-            }
-            if change.qty_after > QTY_EPSILON {
-                self.quantities.insert(key, change.qty_after);
-                match change.side {
-                    Side::Buy => {
-                        self.best_bid_bound = Some(
-                            self.best_bid_bound
-                                .map_or(change.price, |b| b.max(change.price)),
-                        );
-                    }
-                    Side::Sell => {
-                        self.best_ask_bound = Some(
-                            self.best_ask_bound
-                                .map_or(change.price, |a| a.min(change.price)),
-                        );
-                    }
-                }
-            } else {
-                self.quantities.remove(&key);
             }
             if let Some(aggressed) = self.aggressed.get_mut(&key) {
                 *aggressed = aggressed.min(change.qty_after);
@@ -595,7 +539,12 @@ impl LevelBook {
                 }
             }
         }
-        if !self.refresh_raw_touch_crosses() {
+        let [bids, asks] = &mut batches;
+        self.quantities.set_all(Side::Buy, bids);
+        self.quantities.set_all(Side::Sell, asks);
+        self.best_bid_bound = self.quantities.best(Side::Buy);
+        self.best_ask_bound = self.quantities.best(Side::Sell);
+        if !self.touch_may_cross() {
             self.debug_check_bounds();
             return;
         }
@@ -603,7 +552,8 @@ impl LevelBook {
             .iter()
             .filter(|change| {
                 self.quantities
-                    .contains_key(&LevelKey::new(change.side, change.price))
+                    .get(&LevelKey::new(change.side, change.price))
+                    .is_some()
             })
             .map(|change| CrossingEvidence::RestingOrder {
                 side: change.side,
@@ -623,11 +573,11 @@ impl LevelBook {
                 };
                 let stale = self
                     .quantities
-                    .range(LevelKey::range(side, prices))
-                    .map(|(key, _)| *key)
+                    .range(side, prices)
+                    .map(|(key, _)| key)
                     .collect::<Vec<_>>();
+                self.quantities.clear(side, prices);
                 for key in stale {
-                    self.quantities.remove(&key);
                     self.traded.remove(&key);
                     // The level is gone, so what our orders took from it is
                     // too, as it is when a change or an image empties one.
@@ -692,7 +642,7 @@ impl LevelBook {
                 Side::Sell => (Bound::Unbounded, Bound::Excluded(price)),
             };
             let mut found_better = false;
-            for (&key, _) in self.quantities.range(LevelKey::range(resting_side, better)) {
+            for (key, _) in self.quantities.range(resting_side, better) {
                 self.traded.insert(key, (timestamp, f64::INFINITY));
                 inserted_traded = true;
                 found_better = true;
@@ -705,7 +655,7 @@ impl LevelBook {
             }
         }
         let key = LevelKey::new(resting_side, price);
-        if self.quantities.contains_key(&key) {
+        if self.quantities.get(&key).is_some() {
             let traded = self.traded.entry(key).or_insert((timestamp, 0.0));
             *traded = (timestamp, traded.1 + quantity);
             inserted_traded = true;
@@ -741,7 +691,7 @@ impl LevelBook {
     /// The level's quantity less what trades took from it since the book
     /// last showed it, or `None` where nothing is left.
     fn level(&self, key: LevelKey) -> Option<f64> {
-        remaining(*self.quantities.get(&key)?, self.traded_at(key))
+        remaining(self.quantities.get(&key)?, self.traded_at(key))
     }
 
     fn traded_at(&self, key: LevelKey) -> f64 {
@@ -752,12 +702,9 @@ impl LevelBook {
     fn deepest(&self, side: Side) -> Option<f64> {
         let mut levels = self
             .quantities
-            .range(LevelKey::range(side, (Bound::Unbounded, Bound::Unbounded)))
+            .range(side, (Bound::Unbounded, Bound::Unbounded))
             .map(|(key, _)| key.price());
-        match side {
-            Side::Buy => levels.next(),
-            Side::Sell => levels.next_back(),
-        }
+        levels.next_back()
     }
 
     /// The level at `key` now shows `quantity`. On a venue whose book can
@@ -783,16 +730,7 @@ impl LevelBook {
         if !cfg!(debug_assertions) {
             return;
         }
-        let best = |side| {
-            let mut levels = self
-                .quantities
-                .range(LevelKey::range(side, (Bound::Unbounded, Bound::Unbounded)))
-                .map(|(key, _)| key.price());
-            match side {
-                Side::Buy => levels.next_back(),
-                Side::Sell => levels.next(),
-            }
-        };
+        let best = |side| self.quantities.best(side);
         if let Some(bid) = best(Side::Buy) {
             debug_assert!(
                 self.best_bid_bound.is_some_and(|bound| bound >= bid),
@@ -881,34 +819,6 @@ impl LevelBook {
         )
     }
 
-    /// Whether raw `quantities` currently has a bid at or above an ask,
-    /// tightening stale `best_bid_bound` / `best_ask_bound` only when the
-    /// cached bounds overlap.
-    fn refresh_raw_touch_crosses(&mut self) -> bool {
-        if !self.touch_may_cross() {
-            return false;
-        }
-        let best_bid = self
-            .quantities
-            .range(LevelKey::range(
-                Side::Buy,
-                (Bound::Unbounded, Bound::Unbounded),
-            ))
-            .next_back()
-            .map(|(key, _)| key.price());
-        let best_ask = self
-            .quantities
-            .range(LevelKey::range(
-                Side::Sell,
-                (Bound::Unbounded, Bound::Unbounded),
-            ))
-            .next()
-            .map(|(key, _)| key.price());
-        self.best_bid_bound = best_bid;
-        self.best_ask_bound = best_ask;
-        self.touch_may_cross()
-    }
-
     /// Whether the venue's own best bid is at or above its best ask.
     pub(super) fn crosses_itself(&self) -> bool {
         if !self.touch_may_cross() {
@@ -916,12 +826,8 @@ impl LevelBook {
         }
         let best_bid = self
             .quantities
-            .range(LevelKey::range(
-                Side::Buy,
-                (Bound::Unbounded, Bound::Unbounded),
-            ))
-            .rev()
-            .find(|(key, _)| self.level(**key).is_some());
+            .range(Side::Buy, (Bound::Unbounded, Bound::Unbounded))
+            .find(|(key, _)| self.level(*key).is_some());
         best_bid
             .is_some_and(|(key, _)| self.crossed_levels(Side::Buy, key.price()).next().is_some())
     }
@@ -958,32 +864,31 @@ impl LevelBook {
     ) -> Box<dyn Iterator<Item = (LevelKey, f64)> + '_> {
         let levels = |side, prices| {
             self.quantities
-                .range(LevelKey::range(side, prices))
-                .filter_map(|(key, _)| self.level(*key).map(|quantity| (*key, quantity)))
+                .range(side, prices)
+                .filter_map(|(key, held)| Some((key, remaining(held, self.traded_at(key))?)))
         };
         match taker_side {
             Side::Buy => Box::new(levels(
                 Side::Sell,
                 (Bound::Unbounded, Bound::Included(limit_price)),
             )),
-            Side::Sell => {
-                Box::new(levels(Side::Buy, (Bound::Included(limit_price), Bound::Unbounded)).rev())
-            }
+            Side::Sell => Box::new(levels(
+                Side::Buy,
+                (Bound::Included(limit_price), Bound::Unbounded),
+            )),
         }
     }
 }
 
 /// Insert one side's levels; returns its deepest price.
-fn insert_side(
-    quantities: &mut BTreeMap<LevelKey, f64>,
-    side: Side,
-    levels: &[FeedBookLevel],
-) -> Option<f64> {
+fn insert_side(quantities: &mut LevelMap, side: Side, levels: &[FeedBookLevel]) -> Option<f64> {
     let mut deepest: Option<f64> = None;
+    let mut shown = Vec::with_capacity(levels.len());
     for level in levels {
         let quantity = level.quantity();
         if quantity > QTY_EPSILON {
-            quantities.insert(LevelKey::new(side, level.price), quantity);
+            let key = LevelKey::new(side, level.price);
+            shown.push((best_first(side, key.price), quantity));
         }
         deepest = Some(match (side, deepest) {
             (_, None) => level.price,
@@ -991,6 +896,7 @@ fn insert_side(
             (Side::Sell, Some(deepest)) => deepest.max(level.price),
         });
     }
+    quantities.set_all(side, &mut shown);
     deepest
 }
 
@@ -1033,30 +939,96 @@ fn record_drop_into(
     *earliest_drop_ts = Some(earliest_drop_ts.map_or(timestamp, |at| at.min(timestamp)));
 }
 
-fn covered_side_range(side: Side, deepest: Option<f64>) -> (Bound<LevelKey>, Bound<LevelKey>) {
-    let prices = match (side, deepest) {
+fn covered_prices(side: Side, deepest: Option<f64>) -> (Bound<f64>, Bound<f64>) {
+    match (side, deepest) {
         (_, None) => (Bound::Unbounded, Bound::Unbounded),
         (Side::Buy, Some(deepest)) => (Bound::Included(deepest), Bound::Unbounded),
         (Side::Sell, Some(deepest)) => (Bound::Unbounded, Bound::Included(deepest)),
-    };
-    LevelKey::range(side, prices)
+    }
 }
 
-/// The levels `image_reaches` covers, as one range a side rather than a walk
-/// of a book that can hold far more than an image shows. Every level, for a
-/// snapshot that is the whole book rather than an image.
-fn covered_keys(
-    quantities: &BTreeMap<LevelKey, f64>,
-    edges: Option<(Option<f64>, Option<f64>)>,
-) -> Vec<LevelKey> {
-    let Some((deepest_bid, deepest_ask)) = edges else {
-        return quantities.keys().copied().collect();
-    };
-    quantities
-        .range(covered_side_range(Side::Buy, deepest_bid))
-        .chain(quantities.range(covered_side_range(Side::Sell, deepest_ask)))
-        .map(|(key, _)| *key)
-        .collect()
+/// What a `BTreeMap<LevelKey, f64>` of levels holds, in sorted arrays: read
+/// without chasing nodes, and set a message at a time.
+#[derive(Clone, Debug, Default)]
+struct LevelMap {
+    /// The bids and the asks, best first: `best_first` and quantity.
+    sides: [VecDeque<(u64, f64)>; 2],
+    /// The empty buffer the next merge writes into.
+    spare: Vec<(u64, f64)>,
+}
+
+/// A `LevelKey::price` of `side` as a number that grows away from the touch,
+/// or that number as the `LevelKey::price`.
+fn best_first(side: Side, price: u64) -> u64 {
+    match side {
+        Side::Buy => !price,
+        Side::Sell => price,
+    }
+}
+
+impl LevelMap {
+    fn get(&self, key: &LevelKey) -> Option<f64> {
+        let levels = &self.sides[usize::from(key.side)];
+        let price = best_first(key.side(), key.price);
+        let index = levels.binary_search_by_key(&price, |level| level.0);
+        Some(levels[index.ok()?].1)
+    }
+
+    /// Where `side`'s levels priced within `prices` are.
+    fn indices(&self, side: Side, (low, high): (Bound<f64>, Bound<f64>)) -> Range<usize> {
+        let levels = &self.sides[usize::from(side_rank(side))];
+        let place = |price| best_first(side, LevelKey::new(side, price).price);
+        let (first, last) = match side {
+            Side::Buy => (high.map(place), low.map(place)),
+            Side::Sell => (low.map(place), high.map(place)),
+        };
+        let start = levels.partition_point(|level| !(first, Bound::Unbounded).contains(&level.0));
+        let end = levels.partition_point(|level| (Bound::Unbounded, last).contains(&level.0));
+        start..end.max(start)
+    }
+
+    /// `side`'s levels priced within `prices`, best first.
+    fn range(
+        &self,
+        side: Side,
+        prices: (Bound<f64>, Bound<f64>),
+    ) -> impl DoubleEndedIterator<Item = (LevelKey, f64)> + '_ {
+        let rank = side_rank(side);
+        let levels = self.sides[usize::from(rank)].range(self.indices(side, prices));
+        levels.map(move |&(price, quantity)| {
+            let price = best_first(side, price);
+            (LevelKey { side: rank, price }, quantity)
+        })
+    }
+
+    fn best(&self, side: Side) -> Option<f64> {
+        let mut levels = self.range(side, (Bound::Unbounded, Bound::Unbounded));
+        levels.next().map(|(key, _)| key.price())
+    }
+
+    fn clear(&mut self, side: Side, prices: (Bound<f64>, Bound<f64>)) {
+        let indices = self.indices(side, prices);
+        self.sides[usize::from(side_rank(side))].drain(indices);
+    }
+
+    /// Set each changed level of `side`, its last change winning, and empty
+    /// `changes`. A quantity of `QTY_EPSILON` or less removes the level.
+    fn set_all(&mut self, side: Side, changes: &mut Vec<(u64, f64)>) {
+        if !changes.is_sorted_by(|a, b| a.0 < b.0) {
+            changes.reverse();
+            changes.sort_by_key(|change| change.0);
+            changes.dedup_by_key(|change| change.0);
+        }
+        set_sorted_levels(
+            &mut self.sides[usize::from(side_rank(side))],
+            &mut self.spare,
+            changes.iter(),
+            |level, change| level.0.cmp(&change.0),
+            |_, change| (change.1 > QTY_EPSILON).then_some(*change),
+            |_| true,
+        );
+        changes.clear();
+    }
 }
 
 #[cfg(test)]
@@ -1064,6 +1036,71 @@ mod tests {
     use super::*;
 
     const EXPONENT: f64 = 2.0;
+
+    #[test]
+    fn levels_match_a_map_changed_one_level_at_a_time() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = move |bound: u64| {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (seed >> 33) % bound
+        };
+        for round in 0..120 {
+            let feed = [IMAGES, LEADING_IMAGES, CHANGES][round % 3];
+            // The second book gets a message's changes one at a time.
+            let (mut book, mut single) = (LevelBook::new(feed), LevelBook::new(feed));
+            let mut map = BTreeMap::new();
+            for step in 1..=30 {
+                // Bids below 100 and asks above it, so no message crosses.
+                let mut changes = Vec::new();
+                for _ in 0..below(24) {
+                    let side = [Side::Buy, Side::Sell][below(2) as usize];
+                    let price = [80.0, 100.5][side as usize] + 0.5 * below(39) as f64;
+                    let quantity = [0.0, 1.0, 2.5][below(3) as usize];
+                    changes.push(BookUpdate::new(step, side, price, 0.0, quantity));
+                }
+                if round % 2 == 0 || below(4) == 0 {
+                    let mut sides = [Vec::new(), Vec::new()];
+                    for change in &changes {
+                        let level = FeedBookLevel::aggregate(change.price, change.qty_after);
+                        sides[change.side as usize].push(level);
+                    }
+                    let [bids, asks] = sides;
+                    let deepest_bid = bids.iter().map(|level| level.price).reduce(f64::min);
+                    let deepest_ask = asks.iter().map(|level| level.price).reduce(f64::max);
+                    let images = book.feed.images;
+                    map.retain(|key, _| images && !image_reaches(*key, deepest_bid, deepest_ask));
+                    changes.retain(|change| change.qty_after > QTY_EPSILON);
+                    let image = BookSnapshot::new(step, "BYBIT.BTCUSDT", bids, asks);
+                    book.apply_image(&image);
+                    single.apply_image(&image);
+                } else {
+                    book.apply_changes(step, &changes);
+                    single.apply_changes(step, &[]);
+                    for change in &changes {
+                        single.apply_changes(step, std::slice::from_ref(change));
+                    }
+                }
+                for change in &changes {
+                    map.insert(LevelKey::new(change.side, change.price), change.qty_after);
+                }
+                map.retain(|_, quantity| *quantity > QTY_EPSILON);
+                // Both ends of the second range cut through a side's levels.
+                let part = (Bound::Excluded(85.0), Bound::Included(110.0));
+                for side in [Side::Buy, Side::Sell] {
+                    for prices in [(Bound::Unbounded, Bound::Unbounded), part] {
+                        let mut expected = map.clone();
+                        expected.retain(|k, _| k.side() == side && prices.contains(&k.price()));
+                        let mut held = book.quantities.range(side, prices).collect::<Vec<_>>();
+                        if side == Side::Buy {
+                            held.reverse();
+                        }
+                        assert!(held.into_iter().eq(expected), "{round} {step}");
+                    }
+                }
+                assert_eq!(format!("{book:?}"), format!("{single:?}"), "{round} {step}");
+            }
+        }
+    }
 
     const IMAGES: LevelFeed = LevelFeed {
         images: true,

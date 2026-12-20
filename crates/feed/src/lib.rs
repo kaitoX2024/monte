@@ -28,6 +28,7 @@ pub use source_exchange::SourceExchange;
 pub use stale_orders::{OrderKeyedBook, remove_orders_crossed_by};
 
 use level_batch::ListedOrder;
+pub use level_batch::set_sorted_levels;
 use side_levels::SideLevels;
 
 const TRADE_IMPACT_QTY_EPSILON: f64 = 1e-9;
@@ -540,6 +541,8 @@ pub struct Feed {
     /// no book/trade subscribers or actors reading their book.
     seed_on_scalar: bool,
     level_updates: u32,
+    /// The empty buffer the next merge of a level batch writes into.
+    spare_levels: Vec<FeedBookLevel>,
     /// Whether `level_updates_to_seed` level updates may seed this feed. False
     /// for a venue that has a whole book coming on its own, which waits for it
     /// instead: see `SourceExchange::feed_waits_for_a_snapshot`.
@@ -572,6 +575,7 @@ impl Feed {
             seen_finite_scalar: false,
             seed_on_scalar: false,
             level_updates: 0,
+            spare_levels: Vec::new(),
             level_updates_seed: true,
             level_updates_to_seed: LEVEL_UPDATES_TO_SEED,
             max_book_depth_bps: None,
@@ -665,6 +669,7 @@ impl Feed {
             seen_finite_scalar: false,
             seed_on_scalar: false,
             level_updates: 0,
+            spare_levels: Vec::new(),
             level_updates_seed: true,
             level_updates_to_seed: LEVEL_UPDATES_TO_SEED,
             max_book_depth_bps: None,
@@ -891,6 +896,7 @@ impl Feed {
                 Side::Buy => (&mut self.buy_book.levels, &mut self.buy_book.curves),
                 Side::Sell => (&mut self.sell_book.levels, &mut self.sell_book.curves),
             };
+            let spare = &mut self.spare_levels;
             // Ranges ride beside the levels. An unordered side already set
             // each change's range as it applied it; setting it again changes
             // nothing.
@@ -902,10 +908,11 @@ impl Feed {
                 // side the batch leaves alone is not reached for.
                 _ if changes.clone().next().is_none() => {}
                 ListedOrder::BookOrder => {
-                    level_batch::set_in_book_order(levels.levels_mut(), side, changes);
+                    level_batch::set_in_book_order(levels.levels_mut(), spare, side, changes);
                 }
                 ListedOrder::ReverseBookOrder => {
-                    level_batch::set_in_book_order(levels.levels_mut(), side, changes.rev());
+                    let changes = changes.rev();
+                    level_batch::set_in_book_order(levels.levels_mut(), spare, side, changes);
                 }
                 ListedOrder::Unordered => {}
             }

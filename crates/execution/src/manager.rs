@@ -32,6 +32,9 @@ pub struct OrderManager {
     orders: BTreeMap<InternalOrderId, LiveOrder>,
     resting_order_ids_by_actor_instrument:
         BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>,
+    /// The resting orders `LiveOrder::is_cancelable_with` allows, all that
+    /// cancelling an Actor's orders walks.
+    cancelable_order_ids_by_actor_instrument: OrderIndex,
     open_ioc_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>,
     /// Orders in the order they ended without filling completely, with
     /// when, for pruning.
@@ -69,6 +72,7 @@ impl OrderManager {
             cancel_identifiers_by_instrument: BTreeMap::new(),
             orders: BTreeMap::new(),
             resting_order_ids_by_actor_instrument: BTreeMap::new(),
+            cancelable_order_ids_by_actor_instrument: BTreeMap::new(),
             open_ioc_ids_by_actor_instrument: BTreeMap::new(),
             ended_unfilled: VecDeque::new(),
             reverted_order_ids: BTreeSet::new(),
@@ -77,7 +81,7 @@ impl OrderManager {
 
     pub fn with_cancel_identifier(mut self, cancel_identifier: CancelOrderIdentifier) -> Self {
         self.default_cancel_identifier = cancel_identifier;
-        self
+        self.reindex_cancelable()
     }
 
     pub fn with_cancel_identifier_for_instrument(
@@ -87,6 +91,13 @@ impl OrderManager {
     ) -> Self {
         self.cancel_identifiers_by_instrument
             .insert(instrument.into(), cancel_identifier);
+        self.reindex_cancelable()
+    }
+
+    /// The cancelable index again, for a cancel identifier set after orders.
+    fn reindex_cancelable(mut self) -> Self {
+        let ids = self.orders.keys().cloned().collect::<Vec<_>>();
+        ids.iter().for_each(|id| self.index_cancelable(id));
         self
     }
 
@@ -324,6 +335,7 @@ impl OrderManager {
             self.next_nonce = saved_next_nonce;
             return Err(error);
         }
+        self.check_cancelable_index();
         Ok(requests)
     }
 
@@ -334,6 +346,7 @@ impl OrderManager {
         for request in requests.iter().rev() {
             self.revert_unsent_request(request);
         }
+        self.check_cancelable_index();
     }
 
     fn revert_unsent_request(&mut self, request: &OrderRequest) {
@@ -356,6 +369,7 @@ impl OrderManager {
                 {
                     revert_pending_cancel_status(order);
                 }
+                self.index_cancelable(&cancel.internal_order_id);
             }
             OrderRequest::Replace(replace) => {
                 if self
@@ -370,6 +384,7 @@ impl OrderManager {
                         parent.replaced_by = None;
                         revert_pending_cancel_status(parent);
                     }
+                    self.index_cancelable(&replace.cancel.internal_order_id);
                 }
             }
         }
@@ -404,9 +419,11 @@ impl OrderManager {
                         order.updated_timestamp = updated_timestamp;
                         order.replaced_by = replaced_by;
                     }
+                    self.index_cancelable(&internal_order_id);
                 }
             }
         }
+        self.check_cancelable_index();
     }
 
     fn remove_order_and_indices(
@@ -421,6 +438,8 @@ impl OrderManager {
         if order.is_open_ioc() {
             self.remove_open_ioc_order_id(&key, internal_order_id);
         }
+        let index = &mut self.cancelable_order_ids_by_actor_instrument;
+        unindex(index, &key, internal_order_id);
         Some(order)
     }
 
@@ -513,6 +532,8 @@ impl OrderManager {
 
         let changed = index_update.changed;
         self.apply_resting_index_update(index_update);
+        self.index_cancelable(&internal_order_id);
+        self.check_cancelable_index();
         if changed && let OrderEvent::Filled { quantity, .. } = &event {
             self.adjust_kalshi_amend_quantity(&internal_order_id, *quantity);
         }
@@ -651,6 +672,7 @@ impl OrderManager {
                 .insert(order.internal_order_id.clone());
         }
         self.orders.insert(internal_order_id.clone(), order);
+        self.index_cancelable(&internal_order_id);
         undo_log.push(OrderUndo::RemoveOrder(internal_order_id.clone()));
 
         SubmitOrderRequest {
@@ -677,7 +699,7 @@ impl OrderManager {
         undo_log: &mut Vec<OrderUndo>,
     ) -> Result<Option<OrderRequest>, OrderManagerError> {
         let Some(internal_order_id) = self
-            .resting_order_ids(actor_id, instrument)
+            .cancelable_order_ids(actor_id, instrument)
             .find(|internal_order_id| {
                 self.orders
                     .get(*internal_order_id)
@@ -752,7 +774,7 @@ impl OrderManager {
         undo_log: &mut Vec<OrderUndo>,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
         let internal_order_ids = self
-            .resting_order_ids(actor_id, instrument)
+            .cancelable_order_ids(actor_id, instrument)
             .filter(|internal_order_id| {
                 self.orders
                     .get(*internal_order_id)
@@ -804,8 +826,9 @@ impl OrderManager {
             OrderStatus::PendingCancel
         };
         order.updated_timestamp = timestamp;
-
-        Ok(OrderRequest::Cancel(cancel_request(order, timestamp)))
+        let request = OrderRequest::Cancel(cancel_request(order, timestamp));
+        self.index_cancelable(internal_order_id);
+        Ok(request)
     }
 
     /// A modify: the resting parent goes to `PendingCancel` and a new order,
@@ -866,6 +889,7 @@ impl OrderManager {
         );
         self.orders.get_mut(internal_order_id).unwrap().replaced_by =
             Some(submit.internal_order_id.clone());
+        self.index_cancelable(internal_order_id);
         Ok(OrderRequest::Replace(ReplaceOrderRequest {
             cancel,
             submit,
@@ -962,6 +986,51 @@ impl OrderManager {
             .flatten()
     }
 
+    /// The cancelable `resting_order_ids`, doomed pipelined modifies included.
+    fn cancelable_order_ids(
+        &self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+    ) -> impl Iterator<Item = &InternalOrderId> {
+        let index = &self.cancelable_order_ids_by_actor_instrument;
+        let key = (!index.is_empty()).then(|| RestingOrderIndexKey {
+            actor_id: actor_id.clone(),
+            instrument: instrument.clone(),
+        });
+        key.and_then(|key| index.get(&key)).into_iter().flatten()
+    }
+
+    /// Put the order in the cancelable index or take it out, as it stands.
+    fn index_cancelable(&mut self, id: &InternalOrderId) {
+        let Some(order) = self.orders.get(id) else {
+            return;
+        };
+        let cancelable = order.is_cancelable_with(self.cancel_identifier_for(&order.instrument));
+        let key = RestingOrderIndexKey::from_order(order);
+        let index = &mut self.cancelable_order_ids_by_actor_instrument;
+        if cancelable {
+            index.entry(key).or_default().insert(id.clone());
+        } else {
+            unindex(index, &key, id);
+        }
+    }
+
+    /// In tests, that the cancelable index holds exactly the cancelable orders.
+    fn check_cancelable_index(&self) {
+        if !cfg!(test) {
+            return;
+        }
+        let mut expected = OrderIndex::new();
+        for order in self.orders.values() {
+            if order.is_cancelable_with(self.cancel_identifier_for(&order.instrument)) {
+                let key = RestingOrderIndexKey::from_order(order);
+                let id = order.internal_order_id.clone();
+                expected.entry(key).or_default().insert(id);
+            }
+        }
+        assert_eq!(self.cancelable_order_ids_by_actor_instrument, expected);
+    }
+
     fn index_resting_order(&mut self, order: &LiveOrder) {
         if !order.is_resting() {
             return;
@@ -1029,6 +1098,18 @@ enum OrderUndo {
         updated_timestamp: Timestamp,
         replaced_by: Option<InternalOrderId>,
     },
+}
+
+type OrderIndex = BTreeMap<RestingOrderIndexKey, BTreeSet<InternalOrderId>>;
+
+/// Take `id` out of `index`, and `key` with it once it holds none.
+fn unindex(index: &mut OrderIndex, key: &RestingOrderIndexKey, id: &InternalOrderId) {
+    if let Some(ids) = index.get_mut(key) {
+        ids.remove(id);
+        if ids.is_empty() {
+            index.remove(key);
+        }
+    }
 }
 
 fn revert_pending_cancel_status(order: &mut LiveOrder) {

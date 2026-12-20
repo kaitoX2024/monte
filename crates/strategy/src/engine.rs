@@ -10,6 +10,7 @@ use monte_actors::{ActorOrderEvent, ActorOrderEventKind, OrderIntent, StrategyMo
 use monte_config::{PnlMarkSignalConfig, StrategyConfig};
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
+use monte_engine::FeedIndex;
 use monte_execution::{
     LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, actor_order_status,
 };
@@ -61,6 +62,7 @@ pub struct StrategyEngine {
     /// `take_order_minimum_notices`, which wants the last market data cycle's
     /// values and runs only after one (they are as old as that cycle).
     pub(crate) fair_values_scratch: BTreeMap<SignalId, SignalSnapshot>,
+    pub(crate) cycle_cache: CycleCache,
     /// The instruments a signal reads our own resting orders on, handed to
     /// the graph before each market data packet and clock tick. Empty unless
     /// the books show our orders (`RuntimeBuildOptions::feeds_show_own_orders`).
@@ -180,6 +182,16 @@ impl fmt::Display for StrategyEngineBuildError {
     }
 }
 
+/// What a cycle keeps for the next: the Actors' books, to refresh in place,
+/// and the fair-value signals' and the feeds' indices, for `actors` Actors.
+#[derive(Debug, Default)]
+pub(crate) struct CycleCache {
+    pub(crate) books: BTreeMap<InstrumentId, BookEvent>,
+    actors: Option<usize>,
+    signals: BTreeMap<SignalId, Option<usize>>,
+    feeds: BTreeMap<InstrumentId, Option<FeedIndex>>,
+}
+
 impl std::error::Error for StrategyEngineBuildError {}
 
 impl From<StrategyBuildError> for StrategyEngineBuildError {
@@ -247,6 +259,7 @@ impl StrategyEngine {
             rate_limit_backoff: RateLimitBackoff::default(),
             last_deadline_ns: None,
             fair_values_scratch: BTreeMap::new(),
+            cycle_cache: CycleCache::default(),
             own_resting_order_instruments,
             own_resting_orders_dirty: true,
             submit_reject_policy: options.submit_reject_policy.clone().map(|config| {
@@ -838,14 +851,14 @@ impl StrategyEngine {
             &BTreeMap<InstrumentId, BookEvent>,
         )>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, OrderEventGroupFailure> {
-        let snapshots;
-        let aggregate;
         let (fair_values, books) = match context {
             Some(context) => context,
             None => {
-                snapshots = self.signal_snapshots();
-                aggregate = self.aggregate_books();
-                (&snapshots, &aggregate)
+                let fair_values = self.signal_snapshots();
+                let books = self.aggregate_books();
+                let cycles = self.process_order_group(events, Some((&fair_values, &books)));
+                self.cycle_cache.books = books;
+                return cycles;
             }
         };
         let with_empty = self.with_empty_books(books);
@@ -1015,13 +1028,7 @@ impl StrategyEngine {
             }
             self.rate_limit_backoff
                 .release_after_order_event(timestamp, &self.order_manager);
-            self.strategy.submit_muted_venues =
-                self.rate_limit_backoff.submit_muted_venues(timestamp);
-            self.strategy.submit_muted_sides = self
-                .submit_reject_policy
-                .as_ref()
-                .map(|policy| policy.blocked_sides(timestamp))
-                .unwrap_or_default();
+            self.refresh_submit_mutes(timestamp);
             if let OrderEvent::Filled {
                 side,
                 price,
@@ -1127,12 +1134,7 @@ impl StrategyEngine {
             .submit_reject_policy
             .as_mut()
             .is_some_and(|policy| policy.release_side_blocks(timestamp));
-        self.strategy.submit_muted_venues = self.rate_limit_backoff.submit_muted_venues(timestamp);
-        self.strategy.submit_muted_sides = self
-            .submit_reject_policy
-            .as_ref()
-            .map(|policy| policy.blocked_sides(timestamp))
-            .unwrap_or_default();
+        self.refresh_submit_mutes(timestamp);
         let mut crossed_cancels =
             self.cancel_all_on_newly_crossed_feed(timestamp, fair_values, &books)?;
         if feeds_valid {
@@ -1225,13 +1227,10 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
             return Ok(cycle);
         }
-        let owned_books;
+        let mut owned_books = None;
         let books = match books {
             CycleBooks::Shared { books, .. } => books,
-            CycleBooks::Deferred => {
-                owned_books = self.aggregate_books();
-                &owned_books
-            }
+            CycleBooks::Deferred => &*owned_books.insert(self.aggregate_books()),
         };
         self.sync_resting_orders_if_dirty();
         #[cfg(feature = "profiling")]
@@ -1265,6 +1264,7 @@ impl StrategyEngine {
             books,
             trigger_type,
         );
+        self.cycle_cache.books = owned_books.unwrap_or_default();
         self.sync_resting_orders_if_dirty();
 
         let cycle = StrategyEngineCycle {
@@ -1532,15 +1532,26 @@ impl StrategyEngine {
     /// engine keeps between cycles instead of a newly collected one: a cycle
     /// runs for most replayed packets, and collecting the map was one of the
     /// largest allocators on that path.
-    fn with_fair_values<R>(
+    pub(crate) fn with_fair_values<R>(
         &mut self,
         f: impl FnOnce(&mut Self, &BTreeMap<SignalId, SignalSnapshot>) -> R,
     ) -> R {
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
         let mut fair_values = std::mem::take(&mut self.fair_values_scratch);
-        self.market_data
-            .refresh_signal_snapshots(self.fair_value_signal_ids(), &mut fair_values);
+        self.index_cycle_reads();
+        let market_data = &self.market_data;
+        for (id, index) in &self.cycle_cache.signals {
+            let snapshot = match index {
+                Some(index) => market_data.signal_snapshot_by_index(*index).cloned(),
+                None => market_data.signal_snapshot(id),
+            };
+            match (snapshot, fair_values.get_mut(id)) {
+                (Some(snapshot), Some(value)) => *value = snapshot,
+                (Some(snapshot), None) => _ = fair_values.insert(id.clone(), snapshot),
+                (None, _) => _ = fair_values.remove(id),
+            }
+        }
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.signal_snapshots, start);
         let result = f(self, &fair_values);
@@ -1576,16 +1587,62 @@ impl StrategyEngine {
         self.strategy.actors().iter().map(|slot| &slot.instrument)
     }
 
-    fn aggregate_books(&mut self) -> BTreeMap<InstrumentId, BookEvent> {
+    /// `actor_books` and the empty books, refreshed in the map a cycle gives
+    /// back to `cycle_cache`: a book keeps its entry, and its instrument.
+    pub(crate) fn aggregate_books(&mut self) -> BTreeMap<InstrumentId, BookEvent> {
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
         self.feed_indices.note_book_data(&self.market_data);
-        let mut books = self.actor_books();
+        self.index_cycle_reads();
+        let mut books = std::mem::take(&mut self.cycle_cache.books);
+        let feeds = &self.market_data.feeds;
+        for (instrument, index) in &self.cycle_cache.feeds {
+            let feed = index.map_or_else(|| feeds.get(instrument), |index| Some(feeds.at(index)));
+            let Some(feed) = feed.filter(|feed| feed.has_book_data()) else {
+                books.remove(instrument);
+                continue;
+            };
+            match books.get_mut(instrument) {
+                // What `Feed::to_book_event` gives.
+                Some(book) => {
+                    book.bids = feed.buy_book().aggregate_levels();
+                    book.asks = feed.sell_book().aggregate_levels();
+                    book.timestamp = feed.last_book_timestamp();
+                }
+                None => _ = books.insert(instrument.clone(), feed.to_book_event()),
+            }
+        }
         let empty: Vec<_> = self.empty_books(&books).collect();
         books.extend(empty);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.aggregate_books, start);
         books
+    }
+
+    /// Resolve the fair-value signals and the Actors' feeds to their indices,
+    /// again only once an Actor is added: none is ever removed.
+    fn index_cycle_reads(&mut self) {
+        let actors = self.strategy.actors().len();
+        if self.cycle_cache.actors == Some(actors) {
+            return;
+        }
+        let data = &self.market_data;
+        let signal = |id: &SignalId| (id.clone(), data.signal_index(id));
+        let feed = |id: &InstrumentId| (id.clone(), data.feeds.index_of(id));
+        let signals = self.fair_value_signal_ids().map(signal).collect();
+        let feeds = self.actor_instruments().map(feed).collect();
+        let cache = &mut self.cycle_cache;
+        (cache.actors, cache.signals, cache.feeds) = (Some(actors), signals, feeds);
+    }
+
+    /// The Actors' submit mutes at `timestamp`.
+    fn refresh_submit_mutes(&mut self, timestamp: Timestamp) {
+        self.strategy.submit_muted_venues = self.rate_limit_backoff.submit_muted_venues(timestamp);
+        let sides = &mut self.strategy.submit_muted_sides;
+        match &mut self.submit_reject_policy {
+            Some(policy) => policy.refresh_blocked_sides(timestamp, sides),
+            None => sides.clear(),
+        }
     }
 
     /// Hands the graph this strategy's orders the venue's book shows on each
