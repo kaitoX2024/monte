@@ -4002,6 +4002,44 @@ fn submit_reject_policy_stop_records_why() {
     assert!(engine.take_mode_changes().is_empty());
 }
 
+/// What the engine keeps between cycles is what reading it afresh gives,
+/// through a side block, its release, and an Actor added to the built engine.
+#[test]
+fn kept_cycle_state_matches_a_fresh_read() {
+    let policy = SubmitRejectPolicyConfig {
+        side_reject_threshold: 1,
+        side_cooldown_ns: 5,
+        ..SubmitRejectPolicyConfig::minimal_live()
+    };
+    let options = RuntimeBuildOptions::new(0.01).with_submit_reject_policy(policy);
+    let reason = RejectReason::VenueError("refused".to_owned());
+    let (mut engine, _, _) = reject_buy_quote(reason, options);
+    let mut muted = BTreeSet::new();
+    for timestamp in 7..16 {
+        if timestamp == 9 {
+            let actor = Box::new(StaticIntentActor::new("Static:s", Vec::new()));
+            let slot = ActorSlot::new(actor, "Midpoint:fair", "REF.MONUSDC", 0.01);
+            engine.strategy.add_actor(slot);
+        }
+        let price = 100.0 + timestamp as f64 * 1e-4;
+        let level = BookUpdate::new(timestamp, Side::Buy, price, 0.0, 1e4);
+        engine.on_book_update("REF.MONUSDC", level).unwrap();
+        let mut fresh = engine.actor_books();
+        fresh.extend(engine.empty_books(&fresh).collect::<Vec<_>>());
+        let books = engine.aggregate_books();
+        assert_eq!(books, fresh, "{timestamp}");
+        engine.cycle_cache.books = books;
+        let ids = engine.fair_value_signal_ids();
+        let fresh = engine.market_data.signal_snapshots_for(ids);
+        assert_eq!(engine.with_fair_values(|_, values| values.clone()), fresh);
+        let policy = engine.submit_reject_policy.as_ref().unwrap();
+        let sides = policy.blocked_sides(timestamp);
+        assert_eq!(engine.strategy.submit_muted_sides, sides);
+        muted.insert(sides.is_empty());
+    }
+    assert_eq!(muted.len(), 2, "a side block and its release");
+}
+
 /// Quote, reject the bid with `reason`, then requote the same bid price.
 fn requote_after_buy_reject(reason: RejectReason) -> (StrategyEngine, StrategyEngineCycle, f64) {
     requote_after_buy_reject_with(
@@ -4771,6 +4809,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         rate_limit_backoff: Default::default(),
         last_deadline_ns: None,
         fair_values_scratch: BTreeMap::new(),
+        cycle_cache: Default::default(),
         #[cfg(feature = "profiling")]
         profile: StrategyEngineProfile::default(),
     };

@@ -8,10 +8,11 @@
 //! order it was listed. A side that repeats a price or lists it out of order
 //! takes the change-by-change path instead.
 
-use crate::{BookUpdate, FeedBookLevel, level_order, set_found_level_quantity};
+use crate::{BookUpdate, FeedBookLevel, level_order};
 use monte_core::Side;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
 
 /// How a batch lists one side's changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,38 +71,100 @@ pub(crate) fn listed_orders(updates: &[BookUpdate]) -> [ListedOrder; 2] {
 /// next starts there. It gallops: a message's changes mostly sit close
 /// together near the touch, so most are found a few levels on, without
 /// searching the deep tail of a Binance side thousands of levels long.
+///
+/// A side a NaN price has left out of order is not merged: what a search of
+/// it finds depends on where it starts.
 pub(crate) fn set_in_book_order<'a>(
     levels: &mut VecDeque<FeedBookLevel>,
+    spare: &mut Vec<FeedBookLevel>,
     side: Side,
     changes: impl Iterator<Item = &'a BookUpdate>,
 ) {
-    let mut cursor = 0;
-    for change in changes {
-        let found = level_search_from(levels, side, change.price, cursor);
-        cursor = match found {
-            Ok(index) | Err(index) => index,
-        };
-        set_found_level_quantity(levels, found, change.price, change.qty_after);
-    }
+    let order = |level: &FeedBookLevel, to: &BookUpdate| level_order(side, level.price, to.price);
+    let set = |level: Option<&FeedBookLevel>, change: &BookUpdate| {
+        let price = level.map_or(change.price, |level| level.price);
+        (!(change.qty_after <= 0.0)).then(|| FeedBookLevel::aggregate(price, change.qty_after))
+    };
+    let mergeable = |levels: &VecDeque<FeedBookLevel>| {
+        let levels = levels.iter();
+        levels.is_sorted_by(|a, b| level_order(side, a.price, b.price).is_lt())
+    };
+    set_sorted_levels(levels, spare, changes, order, set, mergeable);
 }
 
-/// `level_search` for a price no better than the level at `from`, or than
-/// the end of the side if `from` is its length: probes 1, 2, 4, ... levels on
-/// from `from` until one is past `price`, then binary searches the last
-/// stretch.
-fn level_search_from(
-    levels: &VecDeque<FeedBookLevel>,
-    side: Side,
-    price: f64,
-    from: usize,
-) -> Result<usize, usize> {
-    // Every level before `low` is better than `price`; the level at `high`,
+/// Set `changes` on `levels`, both strictly sorted by `order`: `set` gives
+/// what a change leaves of the level it finds, if any.
+///
+/// Adding or removing a level shifts those up to the nearer end. Once that
+/// could cost more for the changes left than moving every level, they are
+/// merged with the levels in one pass into `spare`, an empty buffer.
+pub fn set_sorted_levels<T, C: Copy>(
+    levels: &mut VecDeque<T>,
+    spare: &mut Vec<T>,
+    changes: impl Iterator<Item = C>,
+    order: impl Fn(&T, C) -> Ordering,
+    set: impl Fn(Option<&T>, C) -> Option<T>,
+    mergeable: impl Fn(&VecDeque<T>) -> bool,
+) {
+    let (mut cursor, mut merge) = (0, None);
+    let mut changes = changes.peekable();
+    while let Some(&change) = changes.peek() {
+        let found = search_from(levels.len(), cursor, |index| order(&levels[index], change));
+        let level = set(found.ok().map(|index| &levels[index]), change);
+        cursor = found.unwrap_or_else(|index| index);
+        let shifted = cursor.min(levels.len() - cursor) + 1;
+        let left = changes.size_hint().1.unwrap_or(1);
+        if found.is_ok() != level.is_some()
+            && left * shifted > MERGE_COST * levels.len()
+            && *merge.get_or_insert_with(|| mergeable(levels))
+        {
+            break;
+        }
+        match (found, level) {
+            (Ok(index), Some(level)) => levels[index] = level,
+            (Err(index), Some(level)) => levels.insert(index, level),
+            (Ok(index), None) => _ = levels.remove(index),
+            (Err(_), None) => {}
+        }
+        changes.next();
+    }
+    if changes.peek().is_none() {
+        return;
+    }
+    // SAFETY: `old` drops no level itself, and `take` reads each one out of it
+    // once. A panic on the way leaks levels, and drops none twice.
+    let mut old = ManuallyDrop::new(Vec::from(std::mem::take(levels)));
+    let take = |level: &T| unsafe { std::ptr::read(level) };
+    let mut merged = std::mem::take(spare);
+    merged.reserve(old.len());
+    let mut kept = 0;
+    for change in changes {
+        let found = search_from(old.len(), kept, |index| order(&old[index], change));
+        let (Ok(index) | Err(index)) = found;
+        merged.extend(old[kept..index].iter().map(take));
+        merged.extend(set(found.ok().map(|index| &old[index]), change));
+        kept = index + usize::from(found.is_ok());
+        old[index..kept].iter().map(take).for_each(drop);
+    }
+    merged.extend(old[kept..].iter().map(take));
+    unsafe { old.set_len(0) };
+    (*levels, *spare) = (merged.into(), ManuallyDrop::into_inner(old));
+}
+
+/// What moving a level in a merge costs, in levels shifted in place.
+const MERGE_COST: usize = 2;
+
+/// A binary search of `len` sorted levels, `order` comparing the one at an
+/// index, for a place at `from` or after it: probes 1, 2, 4, ... levels on
+/// from `from` until one is past the place, then searches the last stretch.
+fn search_from(len: usize, from: usize, order: impl Fn(usize) -> Ordering) -> Result<usize, usize> {
+    // Every level before `low` is before the place; the level at `high`,
     // once probed, is not.
     let mut low = from;
     let mut high = from;
     let mut step = 1;
-    while high < levels.len() {
-        match level_order(side, levels[high].price, price) {
+    while high < len {
+        match order(high) {
             Ordering::Less => {
                 low = high + 1;
                 high = low + step;
@@ -111,10 +174,10 @@ fn level_search_from(
             Ordering::Greater => break,
         }
     }
-    let mut high = high.min(levels.len());
+    let mut high = high.min(len);
     while low < high {
         let middle = low + (high - low) / 2;
-        match level_order(side, levels[middle].price, price) {
+        match order(middle) {
             Ordering::Less => low = middle + 1,
             Ordering::Equal => return Ok(middle),
             Ordering::Greater => high = middle,
@@ -134,7 +197,9 @@ pub(crate) fn side_index(side: Side) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BookOrder, Feed, FeedBookLevel, MultiLevelBookUpdate, StaleOrderRemoval};
+    use crate::{
+        BookOrder, Feed, MultiLevelBookUpdate, StaleOrderRemoval, set_found_level_quantity,
+    };
 
     fn updates(changes: &[(Side, f64)]) -> Vec<BookUpdate> {
         changes
@@ -210,9 +275,10 @@ mod tests {
                 let bound = match full {
                     Ok(index) | Err(index) => index,
                 };
+                let order = |index: usize| level_order(side, levels[index].price, price);
                 for from in 0..=bound {
                     assert_eq!(
-                        level_search_from(levels, side, price, from),
+                        search_from(levels.len(), from, order),
                         full,
                         "{side:?} {price} from {from}"
                     );
@@ -322,6 +388,42 @@ mod tests {
             interleaved.push(if from_bids { bids.pop() } else { asks.pop() }.unwrap());
         }
         MultiLevelBookUpdate::new(timestamp, interleaved)
+    }
+
+    #[test]
+    fn a_merge_leaves_what_setting_each_change_in_place_leaves() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for round in 0..300 {
+            let depth = [3, 40, 1500][round % 3];
+            let level = |i| FeedBookLevel::aggregate(100.0 - i as f64 / 64.0, 1.0);
+            let mut levels = (0..depth).map(level).collect::<VecDeque<_>>();
+            if round % 7 == 0 {
+                let nan = FeedBookLevel::aggregate(f64::NAN, 1.0);
+                levels.insert(rng.below(depth as u64) as usize, nan);
+            }
+            let (mut expected, mut spare) = (levels.clone(), Vec::new());
+            // Batches in a row, so the side wraps and merges reuse a buffer.
+            for _ in 0..4 {
+                let mut changes = Vec::new();
+                for _ in 0..rng.below(14) {
+                    let price = 100.25 - rng.below(2 * depth as u64 + 40) as f64 / 128.0;
+                    let quantity = rng.below(3) as f64 * 1.5;
+                    changes.push(BookUpdate::new(1, Side::Buy, price, 0.0, quantity));
+                }
+                changes.sort_by(|a, b| level_order(Side::Buy, a.price, b.price));
+                changes.dedup_by_key(|change| change.price);
+                let mut cursor = 0;
+                for change in &changes {
+                    let order = |i: usize| level_order(Side::Buy, expected[i].price, change.price);
+                    let found = search_from(expected.len(), cursor, order);
+                    cursor = found.unwrap_or_else(|index| index);
+                    set_found_level_quantity(&mut expected, found, change.price, change.qty_after);
+                }
+                set_in_book_order(&mut levels, &mut spare, Side::Buy, changes.iter());
+                // Unlike `==`, the debug output holds a NaN price equal to itself.
+                assert_eq!(format!("{levels:?}"), format!("{expected:?}"), "{round}");
+            }
+        }
     }
 
     #[test]

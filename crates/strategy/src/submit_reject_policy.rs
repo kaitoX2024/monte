@@ -93,6 +93,9 @@ pub(crate) struct SubmitRejectPolicy {
     same_intent_blocked_until: BTreeMap<SubmitFingerprint, Timestamp>,
     side_rejects: BTreeMap<SubmitSideKey, VecDeque<Timestamp>>,
     side_blocked_until: BTreeMap<SubmitSideKey, Timestamp>,
+    /// Whether `side_blocked_until` changed since `refresh_blocked_sides`
+    /// last read it with every block active.
+    blocked_sides_stale: bool,
     actor_rejects: BTreeMap<SubmitActorInstrumentKey, VecDeque<Timestamp>>,
     /// Rejects of each kind in a row on each side, since its last accepted
     /// submit.
@@ -112,6 +115,7 @@ impl SubmitRejectPolicy {
             same_intent_blocked_until: BTreeMap::new(),
             side_rejects: BTreeMap::new(),
             side_blocked_until: BTreeMap::new(),
+            blocked_sides_stale: true,
             actor_rejects: BTreeMap::new(),
             consecutive_rejects: BTreeMap::new(),
         }
@@ -139,7 +143,24 @@ impl SubmitRejectPolicy {
     pub fn release_side_blocks(&mut self, timestamp: Timestamp) -> bool {
         let before = self.side_blocked_until.len();
         self.side_blocked_until.retain(|_, until| timestamp < *until);
-        self.side_blocked_until.len() < before
+        let released = self.side_blocked_until.len() < before;
+        self.blocked_sides_stale |= released;
+        released
+    }
+
+    /// `blocked_sides` at `timestamp` into `blocked`, unless no block was
+    /// added, dropped or expired since it was last filled.
+    pub(crate) fn refresh_blocked_sides(
+        &mut self,
+        timestamp: Timestamp,
+        blocked: &mut BTreeMap<(ActorId, InstrumentId), [bool; 2]>,
+    ) {
+        let mut blocks = self.side_blocked_until.values();
+        let active = blocks.all(|until| timestamp < *until);
+        if self.blocked_sides_stale || !active {
+            *blocked = self.blocked_sides(timestamp);
+            self.blocked_sides_stale = !active;
+        }
     }
 
     /// The earliest active side-block expiry, so the engine can schedule a
@@ -189,7 +210,10 @@ impl SubmitRejectPolicy {
             return false;
         }
         let side_key = SubmitSideKey::from(fingerprint);
-        !blocked_until(&mut self.side_blocked_until, &side_key, timestamp)
+        let blocks = self.side_blocked_until.len();
+        let blocked = blocked_until(&mut self.side_blocked_until, &side_key, timestamp);
+        self.blocked_sides_stale |= self.side_blocked_until.len() < blocks;
+        !blocked
     }
 
     /// A submit on `order`'s side was accepted: the side is working again.
@@ -247,6 +271,7 @@ impl SubmitRejectPolicy {
         let side_rejects = self.side_rejects.entry(side_key.clone()).or_default();
         push_recent(side_rejects, timestamp, self.config.side_reject_window_ns);
         if side_rejects.len() >= self.config.side_reject_threshold {
+            self.blocked_sides_stale = true;
             self.side_blocked_until.insert(
                 side_key,
                 timestamp.saturating_add(self.config.side_cooldown_ns),
